@@ -25,7 +25,7 @@
 - **Build & Language:** Vite `8.x` + TypeScript `strict` mode (`no any`).
 - **UI Framework:** None (vanilla TypeScript + DOM). **No React**, **no Tailwind**, **no form library**.
 - **Scroll & Motion:** `gsap` (`^3.15.1`) + `ScrollTrigger`, `lenis` (`^1.3.30`) driven inside a single shared `gsap.ticker` loop.
-- **Graphics:** Custom Canvas 2D pixel particle engine (`src/engine/pixelEngine.ts` + `src/engine/imageSampler.ts`).
+- **Graphics:** Custom Canvas 2D pixel particle engine (`src/engine/pixelEngine.ts` + `src/engine/imageSampler.ts`) + lazy-loaded Three.js (`three`) 3D Projects scene (`src/sections/projectsScene3d.ts`).
 - **Physics:** None. `matter-js` was removed when the skills section moved from a physics pipe to the 3D skill sphere.
 - **Styling:** Plain CSS with custom properties (`tokens.css`, `base.css`, `sections.css`).
 - **Fonts:** Self-hosted variable WOFF2 fonts (`JetBrains Mono` and `Inter`) in `public/fonts/` — zero external font requests.
@@ -57,7 +57,7 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 ├── AGENTS.md                        # Permanent agent rules (read this doc first + testimonials intake rule)
 ├── README.md                        # Setup and "Before deploy" checklist
 ├── index.html                       # Semantic HTML shell, meta/OG/Twitter tags, canonical URL
-├── package.json                     # Dependencies (gsap, lenis) & scripts
+├── package.json                     # Dependencies (gsap, lenis, three) & scripts
 ├── tsconfig.json                    # TypeScript strict config
 ├── vite.config.ts                   # Vite build config
 ├── .env                             # Local-only Web3Forms key (gitignored — NEVER read/print/commit)
@@ -85,11 +85,13 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
     │   ├── imageSampler.ts          # Loads public/portrait.png → high-contrast grayscale targets + mouth anchor
     │   └── pixelEngine.ts           # Fixed full-viewport Canvas 2D: bg field, face particles, word bursts, scatter/dust
     ├── sections/
-    │   ├── hero.ts                  # Hero section: spoken-from-mouth intro lines + replay + dissolve fade/drift
-    │   ├── cardDeck.ts              # Projects section: desktop category shelf/lid/archive/tray + frozen mobile box + reduced motion
+    │   ├── hero.ts                  # Hero section: spoken-from-mouth intro lines + replay + 70vh dissolve fade/drift
+    │   ├── cardDeck.ts              # Projects section controller: lazy desktop 3D scene loader + frozen mobile box + static grid
+    │   ├── projectsScene3d.ts       # Lazy-loaded Three.js desktop 3D horizontal carousel, archive folders, 3D reading card & tray
     │   ├── skillSphere.ts           # Skills section: 3D Fibonacci chip sphere + education strip + reduced motion grid
     │   ├── testimonials.ts          # Testimonials section: 3D coverflow marquee + Arabic RTL + reduced motion row
-    │   ├── outro.ts                 # Outro section: spoken lines on face reassembly, CTA buttons, footer
+    │   ├── outro.ts                 # Outro section: last 100svh section, spoken lines on face reassembly, 2-row CTA buttons
+    │   ├── pageRuler.ts             # Page ruler nav: desktop 60px tick rail, overview window, letter titles; mobile 2px line
     │   └── contactModal.ts          # Contact dialog UI, validation, honeypot, focus trap, pixel checkmark success state
     ├── styles/
     │   ├── tokens.css               # @font-face, CSS custom properties (colours, type scale, spacing, z-index)
@@ -110,7 +112,7 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
   - Background: `#050505` (near-black, not pure `#000000`)
   - Card / panel surfaces: `#0A0A0A` – `#0C0C0C` (`#121212` elevated)
   - Primary text: `#F2F2F2`
-  - Muted text: `#7A7A7A`
+  - Muted text: `#949494` *(lightened from `#7A7A7A` in WP6 for > 6.2:1 WCAG AA contrast on `#050505` / `#0A0A0A` / `#121212`)*
   - Borders: grayscale (`rgba(242, 242, 242, 0.14)` to `#5C5C5C`)
   - Accent (single colour): `#3DFF8A` (electric green)
 - **Strict grayscale pixel rule:** Portrait particles, background field pixels, card edge scatters, build dust, and landing dust are **pure grayscale only** (black / grays / white). Zero skin tones, zero green phosphor glints. `#3DFF8A` is reserved **exclusively** for UI text highlights, links, buttons, active outlines/indicators, and focus rings.
@@ -134,33 +136,29 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 - Desktop cursor interaction: soft grayscale glow falloff over face particles (no displacement/hole-punching); gentle repel on background pixels.
 
 ### Hero (`#hero`)
-- Right half (desktop): grayscale pixel face scaled to ~95% viewport height with bottom fade; assembles organically on load (~1.5s). On mobile (`< 768px`), sits behind text at reduced opacity (`0.24`).
+- Right half (desktop): grayscale pixel face scaled to ~95% viewport height with bottom fade; assembles organically on load (`2.8s` `sine.inOut`, sweeping `42–155px` arcs, `0.48` per-particle delay). On mobile (`< 768px`), sits behind text at reduced opacity (`0.24`).
 - Left half: 4 lines spoken word-by-word from the computed mouth position (pixel bursts arc left and hand off cleanly to real DOM text):
   1. `"Hi, I'm Mohamed."`
   2. `"Software Engineer."` *(accent green)*
   3. `"Web apps. APIs. Integrations. Automation."`
   4. `"Scroll — see what I can build for you."`
-- Timing: ~3.0s initial cadence; replays in faster mode (~1.8s) whenever the user scrolls down past dissolve and returns to rest at the top. Click/tap/any key skips immediately to settled text. Reduced motion renders static text and static face.
-- Dissolve: `#hero` pins for `125vh` (`scrub: 0.6`, `refreshPriority: 10`) while `faceProgress` dissolves `1 → 0` and hero text fades/drifts up. There is no separate `#dissolve` section.
+- Timing: starts at `2.15s` as portrait settles (~3.0s initial cadence); replays in faster mode (~1.8s) whenever the user scrolls down past dissolve and returns to rest at the top. Click/tap/any key skips immediately to settled text. Reduced motion renders static text and static face.
+- Dissolve: `#hero` pins for `95vh` (`scrub: 1.15`, `refreshPriority: 10`) while `faceProgress` dissolves `1 → 0` with weighted inertia and hero text fades/drifts up. `#projects` overlaps the dissolve tail (`margin-top: -80svh` when `.is-hero-pinned` is active) so `"Selected Work"` blooms in smoothly while the last face pixels scatter, leaving zero dead black space.
 
 ### Projects (`#projects`)
-- **Desktop (`>= 768px`, `mountDesktopShelf()`):**
-  - Heading `"Selected Work"`, dynamic hint (`"Pick a box"`, appending `"Opened cards stay on the tray"` when the tray holds cards; `"Pick a project"` when a box is selected; `"Close it or pick another project"` when reading), `"More on GitHub →"` muted link underneath.
-  - Viewport-height stage (`height: calc(100svh - var(--header-height)); min-height: 620px;`) with 4 category boxes derived from `src/projects.ts` (`API`, `Integration`, `Automation`, `Web`).
-  - **Closed hinged lids:** Each 3D box has a dot-grid lid hinged at the back top rim; hovering a closed box lifts the lid `~3deg`; selecting opens it (`~1s`, `117deg` overshoot → `112deg` rest); deselecting lowers folders first, then closes lid with ease-in + settle.
-  - **Orbit & Select:** Boxes drift on independent double-harmonic sine orbits with gentle face sway. Selecting a box zooms it to bottom-center (15% drift), while unselected boxes keep drifting dimmed (`opacity: 0.45`, `scale: 0.85`, staggered `3px` blur).
-  - **Build-in on scroll:** Reversible scrubbed `ScrollTrigger` (`start: 'top 85%'`, `end: 'top 35%'`, `scrub: 0.6`, `refreshPriority: 0` on `.shelf-stage`) drives `.shelf-reveal-layer` (`scale 0.45 → 1`, `translateY 120 → 0`, `opacity 0 → 1`, `blur 8px → 0`, plus `buildDust: true`). Box clicks are locked while `reveal < 0.9`. *(Note: owner requested replacing this fade with depth parallax — see Section 8.)*
-  - **Archive stack:** Upright tightly packed folders (`10–13px` Z gap, `~20px` visual tab step shrinking to `12px` at 8, `~26px` front peek), unnumbered uppercase mono tabs, `~8px` hover lift, short green bar on active/focused tab.
-  - **Reading card:** Clicked folder hides in box (remaining folders shift forward over `0.5s`), lifts clear of the front rim with grayscale scatter, hands off to flat `.shelf-overlay-layer`, and 3D-flips to exact stage center (`440×248px`, physical stacked edge shadow, `"Live ↗"` green-outlined first when `links.live` exists + `"GitHub →"`, hover tilt `±6deg` returning to exact `transform: none`, `will-change: auto` at rest). Selected box dims to `opacity: 0.7` below.
-  - **Throw, Tray & Reset:** Closing (`×`, `Esc`, empty stage click, or picking another tab) throws the card via a ~0.9s parabolic arc (hop → linear X + parabolic Y → spin + tilt to `rotateX(60deg)` → contact shadow + `landDust` puff → damped settle) onto the bottom-right `.shelf-tray` (no label/counter; all cards kept in DOM; up to 8 offset layers; click any tray card to re-open via reversed arc; tray cards stay out of their box until Reset). Top-right `"Reset"` returns all tray/open cards to their boxes (`<= 0.58s` staggered) and restores full stacks. Two-level back via `Esc`, `"← boxes"`, or empty stage click.
-  - **Explicit 8-state machine:** `shelf | selecting | selected | opening | reading | throwing | deselecting | resetting`.
-  - *(Note: several desktop behaviors & a tray-card element bug are queued for revision — see Section 8.)*
-- **Mobile (`< 768px`, `mountMobileSingleDeck()` — FROZEN):**
-  - Single 3D open-top box (no lid), sticky horizontally scrollable category chip row (`All` + populated categories), numbered project button row below, click-driven open/close with `autoDemo` once per page load, scroll-away (`> 120px` after `1200ms` grace) and visibility (`< 35%`) auto-close, `"More on GitHub →"` below.
-- **Reduced motion (`mountReducedStaticGrid()`):** Flat static cards grouped by category heading; no 3D box, drift, blur, or animations.
+- **Shared Data Model (`src/projects.ts`):** `{ id, category, title, description, links: { repo?, live? } }` (7 projects across `API`, `Integration`, `Automation`, `Web`, including `"This portfolio"`; Zyara remains excluded). Cards show ONLY project name, description, and `"Live ↗"` / `"GitHub →"` buttons when those links exist — no chips, no numbers, no counters anywhere.
+- **Desktop (`>= 768px`, lazy `src/sections/projectsScene3d.ts` via `cardDeck.ts`):**
+  - Single transparent `WebGLRenderer` (`alpha: true`, DPR capped at 2, 1024 shadow map) inside a full-viewport-width `.projects-3d-stage` (so side boxes never clip against a narrow container edge; header/buttons/arrows/tray stay safely inset from gutters and the 60px ruler rail); dynamically imported lazily once the user scrolls or loads near `#projects` (`1.5` viewport margin, strictly excluded from initial `scrollY = 0` paint); pauses off-screen / hidden tab; full resource disposal in `destroy()`; automatic fallback to static grouped grid if WebGL is unavailable or context is lost.
+  - **Horizontal carousel:** Boxes recreate the exact CSS box proportions (`209:126:148`), matte dark gradients, dot-grid back-hinged lids seated cleanly on the rim, inset side/floor walls (zero coplanar Z-fighting or front-face shadow shimmer), recessed handle slots, white pixel-notched corners, and wide-tracked light sans category names (`#A6A6A6`). Navigation via drag/swipe (`8px` threshold + inertia + snap), prev/next arrows, dot indicators, Left/Right keys, and side-box clicks; centered box hover lifts lid slightly (skipped on `(hover: none)` touch tablets).
+  - **Selected box & archive stack:** Selected box eases comfortably to lower-center (`scale ~1.14`, `y -0.82`, `z 0.85`, never clipped at bottom across `1280×800` / `1366×768` / `1920×1080`), lid opens on back hinge (`-117deg` overshoot → `-112deg` rest), and upright archive folders rise staggered (`70ms`) showing only their green `#3DFF8A` uppercase mono tab bands (no numbers).
+  - **Persistent 3D reading card:** ONE `THREE.Mesh` per project (identity preserved across box → center reading → tray → reopen → Reset). Flies in a smooth parabolic arc (`0.88s`, no flip/spin) to exact stage center with `1536×1008` canvas face texture, `0.06` thickness, angled living 3D pose (pointer tilt on hover devices, idle breathing, pointer-following `PointLight`), and raycast UV button hotspots (`Live ↗` / `GitHub →`) mirrored by visually hidden focusable `<a>` links.
+  - **Tray & Reset:** Small bottom-right tray platform (`~1.25×` card footprint at `0.8` tray scale) placed in front of the carousel row so passing boxes never cover it. Closing throws the same card in a hop + parabola + settle onto the growing pile (up to 12 real thickness layers, optional grayscale `landDust`); clicking a tray card reopens it. Top-right `"Reset"` returns all open/tray cards to home slots in `<= 0.58s`. Explicit 8-state machine (`shelf | selecting | selected | opening | reading | throwing | deselecting | resetting`) with automatic keyboard focus handoff and restoration.
+  - **Build-in & fade-out on scroll:** Matches Testimonials enter/exit choreography (no pinning): scrubbed reversible smoothstep build-in `ScrollTrigger` (`top 84%` → `top 8%`, `scrub: 0.6`, unpainted `visibility: hidden` before entry; heading slides up `32px` first, then 3D boxes rise `96px` + scale `0.90 → 1` + desktop blur `8px → 0` + fade `0 → 1`, interactive at `>= 0.85`) paired with a reversible exit `ScrollTrigger` (`bottom 82%` → `bottom 30%`, `scrub: 0.6`, smoothstep fade `1 → 0` + scale `1 → 0.90` + desktop blur `0 → 8px` + `-36px` drift into `#skills`, reversing cleanly scrolling back up).
+- **Mobile (`< 768px`, `mountMobileSingleDeck()`):** Frozen single CSS 3D open-top box visuals/dimensions/animation + sticky horizontally scrollable category chip bar (`All` + populated categories, `>= 44px` tap targets, scroll-snap, `aria-pressed`, no counts), simplified card content (green title, description, existing links only), `"More on GitHub →"` link below, and scrubbed reversible smoothstep enter (`top 88%` → `top 36%`, rise + `0.90 → 1` scale + fade, no blur, unpainted before entry) and exit (`bottom 82%` → `bottom 30%`, fade + drift out into `#skills`) triggers.
+- **Reduced motion / WebGL fallback (`mountReducedStaticGrid()`):** Flat static cards grouped by category showing title, description, and existing links only.
 
 ### Skills (`#skills`)
-- Heading `"Stack & Capabilities"` + small green `"queue: skills"` label.
+- Heading `"Stack & Capabilities"` (clean header; `"queue: skills"` badge removed).
 - **3D Skill Sphere (`src/sections/skillSphere.ts`):** 37 billboard DOM chips placed on a Fibonacci sphere rotating slowly around Y (`gsap.ticker`, paused off-screen/hidden):
   - **7 highlighted chips** (`ASP.NET Core`, `Spring Boot`, `ECM`, `IBM ACE`, `IBM MQ`, `RESTful API`, `Laravel`): evenly distributed across the sphere first, inverted grayscale style (`#F2F2F2` background, `#050505` text, `14px`, weight `700`, no border).
   - **30 regular chips:** `#0A0A0A` surface, `#bdbdbd` text, `12px`, `1px #2a2a2a` border.
@@ -170,32 +168,25 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 
 ### Testimonials (`#testimonials`)
 - Heading `"What people say"`. Renders **nothing** (excluded from layout and scroll) if `TESTIMONIALS` in `src/testimonials.ts` is empty.
-- Continuous right-to-left 3D coverflow marquee (~35px/s on `gsap.ticker`, always moving even with 1–3 entries; entries repeated to at least 9 cards with repeated copies marked `aria-hidden="true"`).
-- `perspective: 900px`, per-card center-distance coverflow (`rotateY = -n * 38deg`, `scale = 1 - |n| * 0.16`, `opacity = 1 - |n| * 0.55`, centered card flat with `#7a7a7a` border, others `#2e2e2e`). `~90px` edge fades to `#050505`.
-- Drag/swipe with inertia; hover/touch eases flow to a stop and resumes on leave.
-- Automatic Arabic detection per card sets `dir="rtl" lang="ar"` on Arabic quotes. Reduced motion shows a flat horizontally scrollable `scroll-snap` row.
+- **Scrubbed scroll build-in & fade-out:** Reversible build-in `ScrollTrigger` (`start: 'top 95%'`, `end: 'top 50%'`, `scrub: 0.6`, `refreshPriority: -2`) keeps heading/strip unpainted (`visibility: hidden`) before start, slides heading up `24px`, rises cards `80px` with center-out stagger, scales `0.94 → 1`, desktop blur `6px → 0` (no blur on mobile `< 768px`), and starts marquee flow past `0.6`. A second reversible `ScrollTrigger` (`start: 'bottom 58%'`, `end: 'bottom 24%'`, `scrub: 0.6`, `refreshPriority: -3`) smoothly fades and drifts the section out as the user scrolls down into Contact (`#outro`), handing off cleanly before Outro portrait reassembly starts (`outroStart: 'top 52%'` → `'top 5%'`; mid-flight face particles carry a gentle living ambient sway so pausing midway never feels static). Reduced motion shows static visible scroll-snap row.
+- Continuous right-to-left 3D coverflow marquee (`perspective: 900px`, repeated to >= 9 cards with `aria-hidden="true"` duplicates, drag/swipe inertia, hover/touch/focus pause, automatic Arabic RTL per card).
 - Currently has **2 TODO placeholder entries** (1 English, 1 Arabic) that must be removed before deploy.
 
 ### Outro (`#outro`) & Contact Modal
-- Same left-text / right-portrait split as the Hero.
-- When `faceProgress >= 0.9` and scroll is at rest, 4 lines are spoken from the mouth (replaying in faster mode on revisit; click/tap skips; static under reduced motion):
+- Last section on the page (`height: 100svh; min-height: 560px;`) — `#site-footer` was permanently removed and the portrait's bottom fade ends naturally at the viewport bottom.
+- Left column starts cleanly below the fixed header with `clamp()` typography/spacing; CTA buttons sit in two guaranteed rows on desktop: row 1 = `"Send me a message"` (primary) alone, row 2 = `Email`, `LinkedIn`, `GitHub`, `Download CV` in one compact horizontal row (verified across `1015×880`, `1280×800`, `1366×768`, `1920×1080`).
+- When `faceProgress >= 0.85` and scroll is at rest, 4 lines are spoken from the mouth (replaying in faster mode on revisit; click/tap skips; static under reduced motion):
   1. `"Need a web app? I'll build it."`
   2. `"Need a RESTful API or an API-driven system? That's my core."`
   3. `"Need systems integrated or automated? That's me too."`
   4. `"Let's build something."` *(accent green)*
-- After line 4 settles, fades in `"Open to software engineering roles."` and 5 buttons:
-  - **Send me a message** *(primary `#3DFF8A` filled, `#050505` text — opens contact modal)*
-  - **Email**, **LinkedIn**, **GitHub**, **Download CV** *(all outlined; CV downloads `/cv.pdf` as `Mohamed_Khaled_CV.pdf`)*
+- After line 4 settles, fades in `"Open to software engineering roles."` and the 5 buttons. Scrolling back up smoothly fades and drifts `.outro__content` (`outroProgress` `0.88 → 0.22`, smoothstep) before silently resetting speech once fully hidden (`<= 0.20`), preventing abrupt text disappearance even when scrolling up mid-speech.
 - **Contact Form (`src/sections/contactModal.ts` + `src/utils/contactApi.ts`):**
   - Accessible modal (`role="dialog" aria-modal="true"`, focus trap, Esc/backdrop close, focus restoration, `aria-live="polite"`, Lenis paused while open; centered modal with `100dvh` & scroll-into-view on mobile).
   - Fields: Name (required, max 80), Email (required, max 120), "What do you need?" chips (`Web app`, `API / API-driven system`, `Integration & automation`, `Other`), Message (required, 10–2000 chars + live counter), off-screen honeypot input (`website` / `botcheck`, zero visual footprint, `aria-hidden="true"`, `tabindex="-1"`).
   - Transport isolated in `src/utils/contactApi.ts` (`sendMessage(payload): Promise<void>`) posting JSON to Web3Forms (`https://api.web3forms.com/submit`) with `from_name: "Portfolio — MKFarag"`, `replyto` = visitor email, `subject: "Portfolio: {need} — {name}"`.
   - Reads key **only** from `import.meta.env.VITE_WEB3FORMS_KEY` (never hardcoded, never logged/printed). Missing key cleanly triggers the error state with `mailto:` fallback. 60s in-memory resubmission cooldown (no `localStorage`).
   - Success state: animated 3px pixel-built `#3DFF8A` checkmark (~400ms, instant on reduced motion), `"Message delivered."`, `"Thanks, {name}. I'll reply to {email} as soon as I can."` (rendered via `textContent` only, truncated if long), `"■ status: delivered"`, Close button, and `"Download CV"` link.
-
-### Footer (`#site-footer`)
-- Solid `#050505` background above the canvas (`z-index` higher than canvas), with `pixelEngine.setFaceClipBottomY()` ending the portrait's bottom fade cleanly at the footer's top border so pixels never bleed into it.
-- Centered muted text only: `"Created by Mohamed Khaled Farag"` (no year, copyright symbol, or location).
 
 ---
 
@@ -204,7 +195,7 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 - **Projects (`src/projects.ts`):**
   - Exports `PROJECT_CATEGORIES` (`api`, `integration`, `automation`, `web`) and `PROJECTS`.
   - Categories render automatically only when they contain at least one project (`getPopulatedCategories()`).
-  - **How to add a project:** Append one `Project` object (`id`, `category`, `title`, `summary`, up to 3 `highlights`, up to 4 `stack` chips, `links: { repo?, live? }`) to `PROJECTS`. Both desktop category boxes and the mobile deck derive from this array automatically.
+  - **How to add a project:** Append one `Project` object (`id`, `category`, `title`, `description`, `links: { repo?, live? }`) to `PROJECTS`. Desktop 3D boxes, mobile single-box deck, and static grid all derive from this array automatically.
   - **Special project rules:**
     - **Zyara** is **intentionally NOT included yet** — do not add it unless Mohamed asks.
     - **PharmaSaaS** is not public yet — keep `links.repo` pointing to `https://github.com/MKFarag` until the repo is made public.
@@ -233,6 +224,9 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 | No `localStorage` | Tray history and contact-form cooldown stay strictly in-memory so page refreshes reset cleanly and require no cookie/storage state. |
 | Owner manages git | Mohamed handles all commits, branches, pushes, and resets himself; agents must never commit, push, or reset git. |
 | Mobile stays frozen unless owner explicitly says | Prevents unintended regressions on 360–414px layouts while iterating rapidly on desktop visual interactions. |
+| Single Three.js 3D horizontal carousel on desktop Projects | Replaces floating CSS 3D shelf with one true WebGL camera/lighting/shadow scene, persistent 1-mesh-per-project identity, living 3D reading card, and crisp small tray without drift/collisions. |
+| Description-only project cards (no chips/numbers) | Keeps cards clean and scannable across desktop 3D textures, mobile box, and static fallback; removes highlights/stack clutter and numeric counters everywhere. |
+| Footer removed; Outro ends page at `100svh` | Eliminates bottom chrome and portrait clipping complexity; keeps Outro visually full-bleed with compact two-row CTA layout. |
 
 ---
 
@@ -241,29 +235,26 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 ### Done
 - Phase 1 foundation: Vite + strict TypeScript, self-hosted `JetBrains Mono` & `Inter`, CSS tokens/base/sections, Lenis + GSAP shared `gsap.ticker`, `src/content.ts`, `src/config.ts`, `src/projects.ts`.
 - Phase 2 Pixel Engine & Hero: high-contrast grayscale portrait sampler + mouth anchor, organic intro assembly, scroll dissolve merged into `#hero`, spoken-from-mouth hero speech (~3s initial / ~1.8s fast replay / skip on interaction), desktop face hover glow + background repel.
-- Phase 3 / Projects (Mobile frozen): single 3D open-top box, sticky category chip bar (`All` + categories), numbered button row, click-driven open/close with auto-demo & scroll/visibility close, reduced motion static grid.
-- Phase 3 / Projects (Desktop v1 of lid + archive + tray): closed hinged category boxes, drifting orbits, select zoom + staggered `3px` blur, tight unnumbered archive stack, reading card at center, parabolic throw & bottom-right tray, fast Reset, 8-state machine, verified on `1280×800`, `1024×768`, `1920×1080`, and `360/375/414` mobile.
-- Phase 4 Skills: rotating 3D Fibonacci skill sphere (7 inverted highlighted chips + 30 regular chips), drag inertia, hover/tap pause + green outline, entrance replay, reduced motion grid, education strip underneath.
-- Testimonials: 3D coverflow marquee (always moving, repeated to >= 9 with `aria-hidden` clones, drag inertia, hover/touch pause, Arabic RTL, reduced motion row, 2 TODO placeholders) + permanent `Testimonials intake rule` in `AGENTS.md`.
-- Outro, Contact Form & Footer: spoken-from-mouth outro lines, 5 CTA buttons (`Send me a message` primary), Web3Forms modal (`src/utils/contactApi.ts`, pixel-built checkmark success state, honeypot verified invisible on mobile & desktop, real localhost submission verified), solid `#050505` footer clipping portrait fade cleanly.
-- Positioning consistency pass (`"Web apps. APIs. Integrations. Automation."`), initial `README.md` with Before-deploy checklist, initial generated `og-image.png` and pixel-face `favicon.png`.
+- **WP1 (Dead space & section transitions):** Shortened hero dissolve to `70vh` with `-56svh` Projects overlap (`is-hero-pinned`), tightened section padding/gaps (`<= 12vh`), removed `#skills` empty `min-height: 92svh`; 80px-step visibility scan passes with 0 failures on both `1280×800` and `375×812`.
+- **WP2 (Footer removal & Outro fix):** Removed `#site-footer` and all footer/clip code; Outro is `100svh` (`min-height: 560px`) ending the page cleanly, text strictly below header, secondary buttons (`Email`, `LinkedIn`, `GitHub`, `Download CV`) locked to 1 compact row across `1015×880`, `1280×800`, `1366×768`, and `1920×1080`.
+- **WP3 (Desktop Three.js 3D Projects scene + shared data model):** Updated `src/projects.ts` to `{ id, category, title, description, links }` (7 projects including `"This portfolio"`, no chips/numbers anywhere); built lazy-loaded `src/sections/projectsScene3d.ts` matching current CSS box visuals (`209:126:148`, dot-grid hinged lid, recessed handle, pixel-notched corners, green archive tabs, `1536×1008` living 3D reading card, bottom-right growing tray, Reset, 8-state machine, parallax scroll build-in, sr-only a11y parity, WebGL fallback). Verified 100% identity across all 7 projects, 0 DOM/memory leaks across 20 cycles, and `96.7 / 87.2 / 87.2 fps` (shelf/reading/throw) under 4× CPU throttling. Mobile `375px` before/after verified identical except card content.
+- **WP4 (Testimonials build-in):** Replaced IntersectionObserver entrance with scrubbed reversible `ScrollTrigger` (`top 95% → top 50%`, `scrub: 0.6`), unpainted (`visibility: hidden`) before start, heading `24px` rise, center-out `80px` card stagger + `0.94 → 1` scale + desktop-only `6px → 0` blur, marquee flow gated behind `progress >= 0.6`.
+- **WP5 (Page Ruler navigation):** Built `src/sections/pageRuler.ts` (`CONFIG.ruler.enabled`, `hideHeaderNav`, `showPercent` all `true`): fixed `60px` desktop rail with 101 ticks, 21 labels, glowing `#3DFF8A` reading line + `%` / 3-digit overview readout, white 3px hover marker, corner radial masks, smooth `0.35s` hover/focus/long-press overview transition with viewport window box, scroll-scrubbed letter-by-letter section titles (`HELLO`, `WORK`, `STACK`, `PEOPLE`, `CONTACT`, clickable + hidden `<nav aria-label="Sections">`), desktop header nav hidden, keyboard scrollbar controls (`aria-controls="main-content"`) without focus trapping, and mobile 2px `#3DFF8A` progress line + 6px section ticks.
+- **WP6 (Projects on mobile + touch tablets + accessibility + performance):** Added mobile soft scroll reveal (`24px` rise + fade, no blur, unpainted before entry) on top of the frozen single-box + horizontally scrollable category chip bar (`All` + populated categories, `>= 44px` tap targets, scroll-snap, `aria-pressed`) and `"More on GitHub →"` links; widened desktop 3D camera/tray clamping for portrait touch tablets (`820×1180`, `1024×768` with `(hover: none)`); added keyboard focus handoff/restoration across box → folder → reading link → Esc → Reset; lightened muted text tokens (`#949494` / `#A6A6A6`) for WCAG AA contrast; verified zero overflow/clipping across `360px`, `375px`, `414px`, `667×375`, `820×1180`, `1024×768`, and clean mid-interaction `matchMedia` resize teardown/rebuild.
+- **WP7 (Phase 5 polish & audits):** Kept `projectsScene3d` strictly lazy on initial above-the-fold load (`scrollY = 0`), verified meta/OG/Twitter/canonical tags, `og-image.png` (`1200×630`) and pixel-face `favicon.png`, updated `README.md` with run/build commands and full `"Before deploy"` checklist, completed full `375px` mobile pass (all sections + centered contact modal) and full `prefers-reduced-motion` pass on desktop & mobile, and passed official Lighthouse audits on the production build:
+  - **Lighthouse Desktop:** Performance **92–100**, Accessibility **100**, Best Practices **100**, SEO **100** (`FCP 0.2–0.5s`, `LCP 0.6s`, `CLS 0`, Three.js chunk strictly lazy).
+  - **Lighthouse Mobile:** Performance **91**, Accessibility **100**, Best Practices **100**, SEO **100** (`CLS 0`).
+- Phase 4 Skills, Contact Modal, positioning consistency, `README.md`, and OG/favicon assets.
 
-### Pending (In Order)
-**1. Post-review fixes reported by Mohamed (must be tackled next):**
-- **(a) Dead black space:** Eliminate excessive empty black vertical space between `#hero` and `#projects` as well as inside `#projects`.
-- **(b) Projects build-in:** Replace the fade-from-nothing reveal with a **depth parallax** build-in on scroll (boxes should feel like they sit in depth and travel into view rather than fading up from invisible).
-- **(c) Box physics & depth:** Desktop category boxes should **collide and bounce off each other** gently and have **real depth layering** (some drifting in front, some behind).
-- **(d) Archive tab typography:** Render project names on the archive folder tabs inside the boxes in **accent green (`#3DFF8A`)**.
-- **(e) Card exit animation:** Simplify the card exit/throw animation — **remove the flip and spin** during exit.
-- **(f) Tray layout & stacking order:** Make the tray **bigger**, place it **higher on the right**, and layer it **BEHIND the boxes and the reading card** (`z-index` below both).
-- **(g) BUG — tray card identity:** Currently a separate thumbnail button is created when a card lands on the tray instead of using the same opened card element. Refactor so **one persistent DOM element per project** travels from box → center reading card → tray (and back on re-open / Reset).
-- **(h) Testimonials scroll build-in:** Testimonials must **build in on scroll** and must not already be visible before entering view.
+### Pending (Owner-Driven Release Only)
+- **Release (owner-driven):** Remove the 2 placeholder testimonials in `src/testimonials.ts`, confirm `public/cv.pdf`, keep `PharmaSaaS` repo URL on profile until public, set `VITE_WEB3FORMS_KEY` in Vercel Environment Variables BEFORE the first build (and redeploy if changed later), replace `public/portrait.png` if needed, then commit/push/deploy.
 
-**2. Subsequent milestones:**
-- **(i.1) Projects mobile category chips + accessibility + performance follow-up:** Re-verify mobile chip switching, full keyboard/ARIA coverage, and 60fps performance after the desktop persistence/collision/tray changes.
-- **(i.2) Page ruler navigation:** Add a right-edge vertical ruler with scroll ticks, hover overview map, and section titles revealed letter by letter.
-- **(i.3) Phase 5 final polish:** Full `375px` mobile audit (all sections), reduced-motion pass, Lighthouse verification (Performance >= 85 desktop, Accessibility >= 95), final meta/OG image/favicon polish, and final `README.md` verification.
-- **(i.4) Release (owner-driven):** Remove the 2 placeholder testimonials (or replace with real ones), confirm `public/cv.pdf`, update `PharmaSaaS` repo URL when public, set `VITE_WEB3FORMS_KEY` in Vercel Environment Variables before first build, make the first commit/push (git repo already initialised, see Section 8 "Git setup"), and deploy to Vercel.
+### Known Issues
+- `pixelEngine.ts` (`updateBackgroundAndDraw`, background mouse repel spring/damping) and `skillSphere.ts` (`mouseTiltEase`) use per-frame easing constants rather than `dt`-scaled damping (low impact at 60Hz, slightly faster on 120Hz displays).
+- `skillSphere.ts` and `testimonials.ts` export `update(progress)` stubs unused by `main.ts`.
+- `pixelEngine.ts` still retains unused exported `spawnInwardDust` helper (leftover from pre-WP3 build dust).
+- `public/portrait.png` is `1.37 MB` (owner-managed high-res transparent cutout — intentionally never overwritten by agents); Lighthouse still achieves `92–100` desktop and `91` mobile performance, though an owner-optimized lossless/WebP version could trim transfer size further.
+- Vite emits a chunk-size advisory (`> 500 kB` minified) for the lazy `projectsScene3d` chunk (`574.7 kB` raw / `144.9 kB` gzip) because Three.js itself is bundled there; it remains strictly lazy-loaded (`import('./projectsScene3d')`) and excluded from initial paint and mobile payloads.
 
 ---
 
@@ -272,6 +263,7 @@ This workspace runs on **Windows** (PowerShell 5.1). Always invoke npm/npx via *
 - Cleanup done: removed the leftover `Portfolio/` and nested `MKFarag-Portfolio/` folders (clean clones of the remote, only `.gitattributes`). Root `.gitattributes` (`* text=auto`) is the remote's own file.
 - History reconciled without force: `git fetch` + `git reset origin/main` (mixed), so the remote's `Initial commit` (`aab7edc`) is the parent of the first project commit, pushed as a normal fast-forward.
 - `.env` is gitignored and was verified not staged.
+- Second push 2026-12-14 (agent, at owner's explicit request): committed all WP1–WP7 work (3D Projects scene, page ruler, testimonials build-in, polish) on `main` and pushed to `origin/main` after a passing `npm.cmd run build`.
 
 ---
 

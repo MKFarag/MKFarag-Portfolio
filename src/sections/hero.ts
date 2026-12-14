@@ -228,6 +228,10 @@ export function update(progress: number): void {
     }
   }
 
+  if (sectionEl) {
+    sectionEl.style.pointerEvents = clamped > 0.35 ? 'none' : '';
+  }
+
   if (copyEl) {
     const opacity = Math.max(0, 1 - clamped * 1.35);
     const driftY = -clamped * CONFIG.hero.dissolveDriftYPx;

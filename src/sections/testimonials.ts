@@ -1,20 +1,21 @@
 import gsap from 'gsap';
+import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
 import { TESTIMONIALS, type TestimonialItem } from '../testimonials';
 import { prefersReducedMotion } from '../utils/reducedMotion';
 
+gsap.registerPlugin(ScrollTrigger);
+
 const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
 interface CoverflowCard {
   readonly el: HTMLElement;
-  entranceDelaySec: number;
 }
 
-type EntranceState = 'waiting' | 'entering' | 'done';
-
 let sectionEl: HTMLElement | null = null;
+let headerEl: HTMLElement | null = null;
 let viewportEl: HTMLElement | null = null;
 let stageEl: HTMLElement | null = null;
 
@@ -23,6 +24,7 @@ let builtReducedMode: boolean | null = null;
 let isCoverflowActive = false;
 let isNearViewport = false;
 let isTabHidden = false;
+let isMobileViewport = false;
 let isHovered = false;
 let isTouching = false;
 let isFocused = false;
@@ -36,21 +38,19 @@ let lastMoveTimeMs = 0;
 let dragVelocity = 0;
 let inertiaVelocity = 0;
 
-let flowMultiplier = 1;
+let flowMultiplier = 0;
 let offsetX = 0;
 let pitch = 296;
 let ringWidth = 0;
 let viewportWidth = 1280;
 let lastCenterIdx = -1;
-
-let entranceState: EntranceState = 'waiting';
-let entranceElapsedSec = 0;
-let maxEntranceDurationSec = 0.6;
-let lastProgress = 0;
+let buildProgress = 0;
+let exitProgress = 0;
 
 let tickerFn: ((_time: number, deltaMs: number) => void) | null = null;
 let nearObserver: IntersectionObserver | null = null;
-let entranceObserver: IntersectionObserver | null = null;
+let buildTrigger: ScrollTrigger | null = null;
+let exitTrigger: ScrollTrigger | null = null;
 let handleVisibilityChange: (() => void) | null = null;
 let handlePointerEnter: ((event: PointerEvent) => void) | null = null;
 let handlePointerLeave: ((event: PointerEvent) => void) | null = null;
@@ -63,6 +63,10 @@ let handleFocusOut: (() => void) | null = null;
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 function easeOutCubic(t: number): number {
@@ -134,6 +138,7 @@ function measureGeometry(): void {
 
   const cfg = CONFIG.testimonials;
   viewportWidth = viewportEl.clientWidth || window.innerWidth;
+  isMobileViewport = window.innerWidth < CONFIG.breakpoints.mobile;
 
   let maxCardHeight = 188;
   let measuredWidth: number = cfg.cardWidthPx;
@@ -165,50 +170,69 @@ function measureGeometry(): void {
   wrapOffsetX();
 }
 
-function triggerEntrance(): void {
-  if (!isCoverflowActive || entranceState !== 'waiting' || cards.length === 0) return;
+function getExitAlpha(): number {
+  const ex = clamp(exitProgress, 0, 1);
+  return 1 - ex * ex * (3 - 2 * ex);
+}
+
+function applyBuildInHeaderAndPaintState(): void {
+  if (!headerEl || !viewportEl || !isCoverflowActive) return;
 
   const cfg = CONFIG.testimonials;
-  const visibleLimit = viewportWidth * 0.55 + pitch;
+  const p = clamp(buildProgress, 0, 1);
+  const exitAlpha = getExitAlpha();
+  const exitDriftY = -easeOutCubic(clamp(exitProgress, 0, 1)) * cfg.exitDriftYPx;
 
-  const visibleIndices: Array<{ idx: number; x: number }> = [];
-  for (let i = 0; i < cards.length; i++) {
-    const x = getWrappedX(i);
-    if (Math.abs(x) <= visibleLimit) {
-      visibleIndices.push({ idx: i, x });
-    }
+  if (p <= 0.001 || exitAlpha <= 0.005) {
+    // Strictly not painted before build-in starts or once faded out into Contact.
+    headerEl.style.visibility = 'hidden';
+    headerEl.style.opacity = '0';
+    headerEl.style.transform =
+      p <= 0.001
+        ? `translate3d(0px, ${cfg.headingSlideYPx}px, 0px)`
+        : `translate3d(0px, ${exitDriftY.toFixed(2)}px, 0px)`;
+    viewportEl.style.visibility = 'hidden';
+    viewportEl.style.opacity = '0';
+    viewportEl.style.pointerEvents = 'none';
+    return;
   }
 
-  // Stagger visible cards left-to-right so they glide in as a clean wave from the right.
-  visibleIndices.sort((a, b) => a.x - b.x);
+  const headingP = easeOutCubic(clamp(p / 0.65, 0, 1));
+  const headingY = (1 - headingP) * cfg.headingSlideYPx + exitDriftY;
+  const headingOp = headingP * exitAlpha;
 
-  for (let i = 0; i < cards.length; i++) {
-    const card = cards[i];
-    if (card) card.entranceDelaySec = 0;
-  }
+  headerEl.style.visibility = 'visible';
+  headerEl.style.opacity = headingOp.toFixed(3);
+  headerEl.style.transform =
+    headingP >= 0.998 && Math.abs(exitDriftY) < 0.05
+      ? 'none'
+      : `translate3d(0px, ${headingY.toFixed(2)}px, 0px)`;
 
-  let maxDelay = 0;
-  for (let order = 0; order < visibleIndices.length; order++) {
-    const entry = visibleIndices[order];
-    if (!entry) continue;
-    const card = cards[entry.idx];
-    if (!card) continue;
-    const delay = order * cfg.entranceStaggerSec;
-    card.entranceDelaySec = delay;
-    if (delay > maxDelay) maxDelay = delay;
-  }
-
-  maxEntranceDurationSec = maxDelay + cfg.entranceDurationSec;
-  entranceElapsedSec = 0;
-  entranceState = 'entering';
+  viewportEl.style.visibility = 'visible';
+  viewportEl.style.opacity = exitAlpha.toFixed(3);
+  viewportEl.style.transform =
+    Math.abs(exitDriftY) < 0.05 ? 'none' : `translate3d(0px, ${exitDriftY.toFixed(2)}px, 0px)`;
+  viewportEl.style.pointerEvents = p >= 0.35 && exitAlpha >= 0.35 ? 'auto' : 'none';
 }
 
 function renderCards(): void {
   if (!isCoverflowActive || cards.length === 0 || ringWidth <= 0) return;
 
   const cfg = CONFIG.testimonials;
+  const p = clamp(buildProgress, 0, 1);
   const halfSpan = Math.max(viewportWidth * 0.5, pitch * 1.45);
   const cullLimit = viewportWidth * 0.5 + pitch * 1.2;
+
+  if (p <= 0.001) {
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i];
+      if (!card) continue;
+      card.el.style.visibility = 'hidden';
+      card.el.style.opacity = '0';
+      card.el.style.filter = 'none';
+    }
+    return;
+  }
 
   let closestIdx = -1;
   let closestAbsX = Infinity;
@@ -217,41 +241,49 @@ function renderCards(): void {
     const card = cards[i];
     if (!card) continue;
 
-    let entranceProgress = 1;
-    if (entranceState === 'waiting') {
-      entranceProgress = 0;
-    } else if (entranceState === 'entering') {
-      const t = clamp(
-        (entranceElapsedSec - card.entranceDelaySec) / cfg.entranceDurationSec,
-        0,
-        1,
-      );
-      entranceProgress = easeOutCubic(t);
-    }
-
     const baseX = getWrappedX(i);
-    const visualX = baseX + (1 - entranceProgress) * cfg.entranceSlidePx;
 
-    if (Math.abs(visualX) > cullLimit || entranceProgress <= 0.001) {
+    if (Math.abs(baseX) > cullLimit) {
       card.el.style.visibility = 'hidden';
       card.el.style.opacity = '0';
+      card.el.style.filter = 'none';
       continue;
     }
 
-    const n = clamp(visualX / halfSpan, -1, 1);
+    // Center-out staggered scrubbed rise: center cards rise first, outer cards trail smoothly.
+    const distNorm = clamp(Math.abs(baseX) / halfSpan, 0, 1);
+    const delay = distNorm * cfg.buildCenterOutStagger;
+    const localRaw = clamp((p - delay) / Math.max(0.15, 1 - delay), 0, 1);
+    const localP = easeOutCubic(localRaw);
+
+    if (localP <= 0.002) {
+      card.el.style.visibility = 'hidden';
+      card.el.style.opacity = '0';
+      card.el.style.filter = 'none';
+      continue;
+    }
+
+    const n = clamp(baseX / halfSpan, -1, 1);
     const absN = Math.abs(n);
     const rotateY = -n * cfg.maxRotateYDeg;
-    const scale = 1 - absN * cfg.scaleFalloff;
-    const opacity = (1 - absN * cfg.opacityFalloff) * entranceProgress;
+    const baseScale = 1 - absN * cfg.scaleFalloff;
+    const buildScale = lerp(cfg.buildStartScale, 1, localP);
+    const finalScale = baseScale * buildScale;
+    const riseY = (1 - localP) * cfg.stripRisePx;
+    const opacity = (1 - absN * cfg.opacityFalloff) * localP;
     const zIndex = Math.round((1 - absN) * 40) + 10;
 
+    // Desktop blur 6px -> 0 (strictly NO blur on mobile < 768px)
+    const blurPx = isMobileViewport ? 0 : (1 - localP) * cfg.buildStartBlurPx;
+
     card.el.style.visibility = 'visible';
-    card.el.style.transform = `translate3d(calc(-50% + ${visualX.toFixed(1)}px), -50%, 0) rotateY(${rotateY.toFixed(2)}deg) scale(${scale.toFixed(4)})`;
+    card.el.style.transform = `translate3d(calc(-50% + ${baseX.toFixed(1)}px), calc(-50% + ${riseY.toFixed(1)}px), 0) rotateY(${rotateY.toFixed(2)}deg) scale(${finalScale.toFixed(4)})`;
     card.el.style.opacity = opacity.toFixed(3);
     card.el.style.zIndex = String(zIndex);
+    card.el.style.filter = blurPx > 0.08 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
 
-    const absX = Math.abs(visualX);
-    if (entranceProgress > 0.25 && absX < closestAbsX) {
+    const absX = Math.abs(baseX);
+    if (localP > 0.35 && absX < closestAbsX) {
       closestAbsX = absX;
       closestIdx = i;
     }
@@ -271,19 +303,14 @@ function renderCards(): void {
 
 function tickCoverflow(deltaMs: number): void {
   if (!isCoverflowActive || !isNearViewport || isTabHidden || ringWidth <= 0) return;
+  if (buildProgress <= 0.001 || getExitAlpha() <= 0.005) return;
 
   const cfg = CONFIG.testimonials;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
 
-  if (entranceState === 'entering') {
-    entranceElapsedSec += dtSec;
-    if (entranceElapsedSec >= maxEntranceDurationSec) {
-      entranceState = 'done';
-    }
-  }
-
-  // Smoothly ease flow to a stop on hover, touch, focus, or active drag; smoothly resume on leave.
-  const shouldPause = isHovered || isTouching || isFocused || isDragging || entranceState === 'waiting';
+  // Marquee starts flowing once build-in progress passes 0.6; eases smoothly to pause on hover/touch/focus/drag.
+  const canFlow = buildProgress >= cfg.flowStartProgress;
+  const shouldPause = isHovered || isTouching || isFocused || isDragging || !canFlow;
   const targetFlow = shouldPause ? 0 : 1;
   const flowEase = 1 - Math.exp(-cfg.hoverEaseRate * dtSec);
   flowMultiplier += (targetFlow - flowMultiplier) * flowEase;
@@ -291,7 +318,7 @@ function tickCoverflow(deltaMs: number): void {
     flowMultiplier = targetFlow;
   }
 
-  if (!isDragging && entranceState !== 'waiting') {
+  if (!isDragging && (flowMultiplier > 0.001 || inertiaVelocity !== 0)) {
     const autoVel = -cfg.autoScrollPxPerSec * flowMultiplier;
     offsetX += (autoVel + inertiaVelocity) * dtSec;
     wrapOffsetX();
@@ -322,11 +349,13 @@ function stopTicker(): void {
   }
 }
 
-function teardownObservers(): void {
+function teardownObserversAndTrigger(): void {
   nearObserver?.disconnect();
   nearObserver = null;
-  entranceObserver?.disconnect();
-  entranceObserver = null;
+  buildTrigger?.kill();
+  buildTrigger = null;
+  exitTrigger?.kill();
+  exitTrigger = null;
 }
 
 function unbindInteractions(): void {
@@ -358,7 +387,7 @@ function buildContent(): void {
   if (!sectionEl) return;
 
   stopTicker();
-  teardownObservers();
+  teardownObserversAndTrigger();
   unbindInteractions();
 
   cards = [];
@@ -372,10 +401,10 @@ function buildContent(): void {
   activePointerId = null;
   dragVelocity = 0;
   inertiaVelocity = 0;
-  flowMultiplier = 1;
+  flowMultiplier = 0;
   offsetX = 0;
-  entranceState = 'waiting';
-  entranceElapsedSec = 0;
+  buildProgress = 0;
+  exitProgress = 0;
 
   // Render nothing and exclude from layout/scroll calculations when there are no testimonials.
   if (TESTIMONIALS.length === 0) {
@@ -383,6 +412,7 @@ function buildContent(): void {
     sectionEl.style.display = 'none';
     sectionEl.classList.remove('testimonials--coverflow', 'testimonials--reduced');
     sectionEl.replaceChildren();
+    headerEl = null;
     viewportEl = null;
     stageEl = null;
     isCoverflowActive = false;
@@ -402,19 +432,20 @@ function buildContent(): void {
   const reduced = prefersReducedMotion();
   builtReducedMode = reduced;
   isCoverflowActive = !reduced;
+  isMobileViewport = window.innerWidth < CONFIG.breakpoints.mobile;
 
   sectionEl.classList.toggle('testimonials--coverflow', !reduced);
   sectionEl.classList.toggle('testimonials--reduced', reduced);
 
-  const headerContainer = document.createElement('div');
-  headerContainer.className = 'container testimonials__header';
+  headerEl = document.createElement('div');
+  headerEl.className = 'container testimonials__header';
 
   const heading = document.createElement('h2');
   heading.id = 'testimonials-heading';
   heading.className = 'section-heading testimonials__heading';
   heading.textContent = CONTENT.testimonialsSection.heading;
 
-  headerContainer.appendChild(heading);
+  headerEl.appendChild(heading);
 
   viewportEl = document.createElement('div');
   viewportEl.className = 'testimonials__viewport';
@@ -425,12 +456,12 @@ function buildContent(): void {
   stageEl.className = 'testimonials__stage';
 
   if (reduced) {
-    // Reduced motion: each real testimonial once, flat horizontally scrollable scroll-snap row.
+    // Reduced motion: each real testimonial once, flat horizontally scrollable scroll-snap row, static & visible.
     for (const item of TESTIMONIALS) {
       stageEl.appendChild(createTestimonialCard(item, false));
     }
     viewportEl.appendChild(stageEl);
-    sectionEl.replaceChildren(headerContainer, viewportEl);
+    sectionEl.replaceChildren(headerEl, viewportEl);
     return;
   }
 
@@ -446,14 +477,63 @@ function buildContent(): void {
     const isDuplicate = i >= realCount;
     const cardEl = createTestimonialCard(item, isDuplicate);
     stageEl.appendChild(cardEl);
-    cards.push({ el: cardEl, entranceDelaySec: 0 });
+    cards.push({ el: cardEl });
   }
 
   viewportEl.appendChild(stageEl);
-  sectionEl.replaceChildren(headerContainer, viewportEl);
+  sectionEl.replaceChildren(headerEl, viewportEl);
 
   measureGeometry();
-  renderCards();
+
+  // Scrubbed reversible ScrollTrigger build-in: hidden/unpainted before start (top 95% -> top 50%).
+  const applyProgress = (p: number): void => {
+    buildProgress = clamp(p, 0, 1);
+    if (sectionEl) {
+      sectionEl.dataset.buildProgress = buildProgress.toFixed(3);
+    }
+    applyBuildInHeaderAndPaintState();
+    renderCards();
+  };
+
+  const applyExitProgress = (p: number): void => {
+    exitProgress = clamp(p, 0, 1);
+    if (sectionEl) {
+      sectionEl.dataset.exitProgress = exitProgress.toFixed(3);
+    }
+    applyBuildInHeaderAndPaintState();
+  };
+
+  buildTrigger = ScrollTrigger.create({
+    trigger: sectionEl,
+    start: cfg.buildStart,
+    end: cfg.buildEnd,
+    scrub: cfg.buildScrub,
+    refreshPriority: -2,
+    onUpdate: (self) => {
+      applyProgress(self.progress);
+    },
+    onRefresh: (self) => {
+      applyProgress(self.progress);
+    },
+  });
+
+  // Scrubbed reversible fade-out as the user scrolls down into Contact (#outro).
+  exitTrigger = ScrollTrigger.create({
+    trigger: sectionEl,
+    start: cfg.exitStart,
+    end: cfg.exitEnd,
+    scrub: cfg.exitScrub,
+    refreshPriority: -3,
+    onUpdate: (self) => {
+      applyExitProgress(self.progress);
+    },
+    onRefresh: (self) => {
+      applyExitProgress(self.progress);
+    },
+  });
+
+  applyProgress(buildTrigger.progress);
+  applyExitProgress(exitTrigger.progress);
 
   // Re-measure card height once self-hosted webfonts finish loading.
   void document.fonts?.ready.then(() => {
@@ -475,6 +555,7 @@ function buildContent(): void {
   };
   handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
+    if (buildProgress < 0.35) return;
     pointerDown = true;
     isDragging = false;
     suppressNextClick = false;
@@ -566,7 +647,7 @@ function buildContent(): void {
   viewportEl.addEventListener('focusin', handleFocusIn);
   viewportEl.addEventListener('focusout', handleFocusOut);
 
-  // Run ticker only near the viewport; reset entrance when scrolled far away so it replays cleanly.
+  // Run ticker only near the viewport to save CPU.
   const margin = cfg.viewportMarginPx;
   nearObserver = new IntersectionObserver(
     (entries) => {
@@ -576,32 +657,15 @@ function buildContent(): void {
       if (isNearViewport) {
         measureGeometry();
         startTicker();
+        renderCards();
       } else {
         stopTicker();
         inertiaVelocity = 0;
-        if (entranceState !== 'waiting') {
-          entranceState = 'waiting';
-          entranceElapsedSec = 0;
-          renderCards();
-        }
       }
     },
     { rootMargin: `${margin}px 0px ${margin}px 0px`, threshold: 0 },
   );
   nearObserver.observe(sectionEl);
-
-  // Trigger the staggered right-to-left slide-in when ~30% of the section enters the viewport.
-  entranceObserver = new IntersectionObserver(
-    (entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      if (entry.isIntersecting && entry.intersectionRatio >= cfg.entranceVisibleRatio) {
-        triggerEntrance();
-      }
-    },
-    { threshold: [0, cfg.entranceVisibleRatio, 0.5] },
-  );
-  entranceObserver.observe(sectionEl);
 }
 
 export function hasEntries(): boolean {
@@ -616,6 +680,7 @@ export function syncViewportMode(): void {
   }
   if (isCoverflowActive) {
     measureGeometry();
+    applyBuildInHeaderAndPaintState();
     renderCards();
   }
 }
@@ -633,16 +698,9 @@ export function init(): void {
   buildContent();
 }
 
-export function update(progress: number): void {
-  lastProgress = progress;
-  if (sectionEl && !sectionEl.hidden) {
-    sectionEl.dataset.progress = lastProgress.toFixed(3);
-  }
-}
-
 export function destroy(): void {
   stopTicker();
-  teardownObservers();
+  teardownObserversAndTrigger();
   unbindInteractions();
 
   if (handleVisibilityChange) {
@@ -652,15 +710,19 @@ export function destroy(): void {
 
   if (sectionEl) {
     sectionEl.classList.remove('testimonials--coverflow', 'testimonials--reduced');
+    delete sectionEl.dataset.buildProgress;
+    delete sectionEl.dataset.exitProgress;
     sectionEl.replaceChildren();
   }
 
   sectionEl = null;
+  headerEl = null;
   viewportEl = null;
   stageEl = null;
   cards = [];
   builtReducedMode = null;
   isCoverflowActive = false;
   lastCenterIdx = -1;
-  lastProgress = 0;
+  buildProgress = 0;
+  exitProgress = 0;
 }

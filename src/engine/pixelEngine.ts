@@ -91,9 +91,8 @@ let isPaused = false;
 let reducedMotion = false;
 let finePointer = false;
 
-// Driven externally via update(progress) and footer clip boundary
+// Driven externally via update(progress)
 let faceProgress = 0;
-let faceClipBottomY = Number.POSITIVE_INFINITY;
 
 // Desktop pointer state
 let pointerX = -9999;
@@ -301,13 +300,16 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
   }
 }
 
-function updateFaceAndDraw(dtSec: number): void {
+function updateFaceAndDraw(timeSec: number, dtSec: number): void {
   if (!ctx || faceCount === 0 || faceProgress <= 0.0005) return;
 
   const p = CONFIG.pixels;
   const maxDelay = p.maxPerParticleDelay;
   const invSpan = 1 / Math.max(0.01, 1 - maxDelay);
   const baseFaceAlpha = isMobileViewport ? p.faceMobileOpacity : 1;
+  // Gentle ramp prevents harsh sudden pixel bursts at low scroll progress; ambient sway keeps mid-flight pixels alive.
+  const globalEmergence = faceProgress >= 0.9995 ? 1 : Math.min(1, faceProgress * 1.65);
+  const driftMaxPx = reducedMotion ? 0 : isMobileViewport ? 5 : 9;
 
   // Desktop face interaction: soft luminance glow around cursor, zero displacement.
   const canGlow = pointerActive && finePointer && !isMobileViewport && !reducedMotion;
@@ -347,8 +349,17 @@ function updateFaceAndDraw(dtSec: number): void {
       const arc = Math.sin(eased * Math.PI);
       bx = hx + (tx - hx) * eased + (faceArcX[i] ?? 0) * arc;
       by = hy + (ty - hy) * eased + (faceArcY[i] ?? 0) * arc;
-      localAlpha = Math.pow(local, 0.55);
-      if (localAlpha <= 0.02) continue;
+
+      if (driftMaxPx > 0 && arc > 0.01) {
+        const phase = (faceDelay[i] ?? 0) * 18 + i * 0.37;
+        const amp = arc * driftMaxPx;
+        bx += Math.sin(timeSec * 0.95 + phase) * amp;
+        by += Math.cos(timeSec * 0.8 + phase * 1.3) * amp;
+      }
+
+      // Smoothstep opacity emergence so scattered particles appear softly and never look harsh/noisy
+      localAlpha = local * local * (3 - 2 * local) * globalEmergence;
+      if (localAlpha <= 0.025) continue;
     }
 
     let glow = faceGlow[i] ?? 0;
@@ -379,17 +390,6 @@ function updateFaceAndDraw(dtSec: number): void {
 
     const baseGray = faceGray[i] ?? 0;
     let effectiveGray = glow > 0 ? Math.min(255, baseGray + glow * glowBoost) : baseGray;
-
-    // End the portrait's bottom fade cleanly at the footer's top border so no face pixels enter it.
-    if (faceClipBottomY < viewportH) {
-      if (by + faceDrawSize > faceClipBottomY) continue;
-      const distAboveFooter = faceClipBottomY - by;
-      const fadeZone = CONFIG.outro.footerBottomFadePx;
-      if (distAboveFooter < fadeZone) {
-        const footerFade = Math.max(0, distAboveFooter / fadeZone);
-        effectiveGray = 5 + (effectiveGray - 5) * (footerFade * footerFade);
-      }
-    }
 
     if (!settled) {
       // Blend luminance directly toward #050505 background so zero globalAlpha switches are needed.
@@ -521,7 +521,7 @@ function renderFrame(timeSec: number, deltaMs: number): void {
 
   ctx.clearRect(0, 0, viewportW, viewportH);
   updateBackgroundAndDraw(timeSec, dtSec);
-  updateFaceAndDraw(dtSec);
+  updateFaceAndDraw(timeSec, dtSec);
   updateEdgeScatterAndDraw(dtSec);
   updateWordBurstsAndDraw(dtSec);
   ctx.globalAlpha = 1;
@@ -856,10 +856,6 @@ export function init(): void {
 
 export function update(progress: number): void {
   faceProgress = progress < 0 ? 0 : progress > 1 ? 1 : progress;
-}
-
-export function setFaceClipBottomY(y: number): void {
-  faceClipBottomY = Number.isFinite(y) ? y : Number.POSITIVE_INFINITY;
 }
 
 export function destroy(): void {

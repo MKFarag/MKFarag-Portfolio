@@ -64,16 +64,19 @@ export const CONTENT = {
     hint: 'Select a project',
     allCategoryLabel: 'All',
     categoryFilterAriaLabel: 'Filter projects by category',
-    // Desktop (>= 768px) category shelf, archive & tray hints and controls
-    shelfHint: 'Pick a box',
+    // Desktop (>= 768px) 3D horizontal carousel, archive & tray hints and controls
+    shelfHint: 'Swipe or use the arrows. Click a box to open it',
     shelfHintTraySuffix: 'Opened cards stay on the tray',
     selectedHint: 'Pick a project',
-    cardOpenHint: 'Close it or pick another project',
-    backButtonLabel: '← boxes',
-    backButtonAriaLabel: 'Back to category boxes',
+    cardOpenHint: 'Click anywhere else to put it on the tray',
+    backButtonLabel: '← back',
+    backButtonAriaLabel: 'Go back one level',
     resetButtonLabel: 'Reset',
     resetButtonAriaLabel: 'Reset projects and return tray cards to boxes',
-    reopenTrayAriaPrefix: 'Re-open',
+    prevBoxAriaLabel: 'Previous category box',
+    nextBoxAriaLabel: 'Next category box',
+    goToCategoryAriaPrefix: 'Focus',
+    reopenTrayAriaPrefix: 'Reopen',
     moreOnGithubLabel: 'More on GitHub →',
     moreOnGithubHref: 'https://github.com/MKFarag',
     // Accessibility labels & aria-live announcements
@@ -81,14 +84,14 @@ export const CONTENT = {
     openCategoryAriaSuffix: 'projects',
     openProjectAriaPrefix: 'Open',
     openedAnnouncementSuffix: 'opened',
+    movedToTrayAnnouncementSuffix: 'moved to the tray',
     backToBoxesAnnouncement: 'Back to boxes',
+    resetAnnouncement: 'Reset',
     catalogAriaLabel: 'All projects by category',
+    sceneControlsAriaLabel: '3D project archive controls',
     boxLabel: 'Projects',
-    linkLabel: 'GitHub',
-    liveLinkLabel: 'Live Site',
     desktopGithubLabel: 'GitHub →',
     desktopLiveLabel: 'Live ↗',
-    enterpriseLabel: 'Enterprise delivery',
     buttonsAriaLabel: 'Projects',
     closeCardAriaLabel: 'Close project details',
     prevCardAriaLabel: 'Previous project',
@@ -96,7 +99,6 @@ export const CONTENT = {
   },
   skillsSection: {
     heading: 'Stack & Capabilities',
-    queueLabel: 'queue: skills',
     skills: [
       // Highlighted core skills (7)
       { label: 'ASP.NET Core', highlight: true },
@@ -241,7 +243,15 @@ export const CONTENT = {
     cooldownPrefix: 'Message recently sent. Please wait',
     cooldownSuffix: 's before sending another.',
   },
-  footer: {
-    credit: 'Created by Mohamed Khaled Farag',
+  ruler: {
+    scrollbarAriaLabel: 'Page position',
+    navAriaLabel: 'Sections',
+    sections: [
+      { id: 'hero', label: 'HELLO', navLabel: 'Hello' },
+      { id: 'projects', label: 'WORK', navLabel: 'Work' },
+      { id: 'skills', label: 'STACK', navLabel: 'Stack' },
+      { id: 'testimonials', label: 'PEOPLE', navLabel: 'People' },
+      { id: 'outro', label: 'CONTACT', navLabel: 'Contact' },
+    ] as const,
   },
 } as const;

@@ -14,9 +14,7 @@ export interface Project {
   readonly id: string;
   readonly category: ProjectCategoryId;
   readonly title: string;
-  readonly summary: string;
-  readonly highlights: readonly string[];
-  readonly stack: readonly string[];
+  readonly description: string;
   readonly links: ProjectLinks;
 }
 
@@ -32,15 +30,14 @@ export const PROJECT_CATEGORIES: readonly ProjectCategory[] = [
   { id: 'web', label: 'Web' },
 ] as const;
 
-// Single source of truth for all projects; desktop category boxes & mobile flat deck both derive from this array.
+// Single source of truth for all projects; desktop 3D archive, mobile box & static grid all derive from this array.
 export const PROJECTS: readonly Project[] = [
   {
     id: 'pharmasaas',
     category: 'api',
     title: 'PharmaSaaS',
-    summary: 'Multi-tenant pharmacy management API',
-    highlights: ['65+ endpoints', 'Database-per-tenant', 'LLM prescription parsing'],
-    stack: ['ASP.NET Core', 'Clean Architecture', 'CQRS', 'OpenRouter'],
+    description:
+      'A multi-tenant pharmacy management API covering point of sale, inventory, procurement, customer loyalty and financial reporting, with prescription parsing powered by an LLM.',
     links: {
       repo: 'https://github.com/MKFarag',
     },
@@ -49,9 +46,8 @@ export const PROJECTS: readonly Project[] = [
     id: 'rahiq',
     category: 'api',
     title: 'Rahiq',
-    summary: 'E-commerce backend API',
-    highlights: ['73 use cases', 'Order state machine', '9 background jobs'],
-    stack: ['ASP.NET Core', 'HybridCache', 'Hangfire', 'JWT'],
+    description:
+      'The backend of an e-commerce platform: cart, orders, payment verification, shipping and email workflows, built around a clear order lifecycle and background processing.',
     links: {
       repo: 'https://github.com/MKFarag/Rahiq',
     },
@@ -60,9 +56,8 @@ export const PROJECTS: readonly Project[] = [
     id: 'biometric-attendance',
     category: 'api',
     title: 'Biometric Attendance',
-    summary: 'Fingerprint attendance API with hardware integration',
-    highlights: ['Custom CQRS pipeline', 'Serial-port hardware', '132 unit tests'],
-    stack: ['ASP.NET Core', 'Redis', 'Docker', 'JWT'],
+    description:
+      'An attendance API that talks to a fingerprint device over a serial port, so check-ins from real hardware flow into a secure, permission-based system.',
     links: {
       repo: 'https://github.com/MKFarag/BiometricAttendance',
     },
@@ -71,31 +66,36 @@ export const PROJECTS: readonly Project[] = [
     id: 'enterprise-integration',
     category: 'integration',
     title: 'Enterprise Integration',
-    summary: 'Message flows routing and transforming data between systems',
-    highlights: ['XML / JSON / CSV transforms', 'End-to-end MQ flows', 'SQL Server via ODBC'],
-    stack: ['IBM ACE', 'IBM MQ', 'ESQL', 'DFDL'],
+    description:
+      'Message flows that receive, route and transform data between enterprise systems, converting between XML, JSON and CSV and tested end to end across the queues.',
     links: {},
   },
   {
     id: 'enterprise-archiving',
     category: 'automation',
     title: 'Enterprise Archiving',
-    summary: 'Metadata-driven document archiving built from a BRD',
-    highlights: ['Custom document class', '7 metadata properties', 'Hierarchical filing rules'],
-    stack: ['IBM FileNet', 'Content Navigator'],
+    description:
+      'A document archiving solution designed from a business requirements document: a custom document class, metadata-driven filing rules and a folder structure that mirrors how the departments work.',
     links: {},
   },
   {
     id: 'soa-java-handbook',
     category: 'web',
     title: 'SOA & Java Handbook',
-    summary: 'Interactive handbook for Java and SOA, live on the web.',
-    highlights: ['Live site', 'Interactive handbook'],
-    stack: [],
+    description:
+      'An interactive handbook for Java and service-oriented architecture, written to be read, searched and practiced from the browser.',
     links: {
       live: 'https://soa-java-handbook.vercel.app/',
       repo: 'https://github.com/MKFarag/SOA-Java-Handbook',
     },
+  },
+  {
+    id: 'this-portfolio',
+    category: 'web',
+    title: 'This portfolio',
+    description:
+      'The site you are on: a pixel-built, scroll-driven portfolio with a real-time 3D project archive.',
+    links: {},
   },
 ] as const;
 

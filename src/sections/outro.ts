@@ -11,8 +11,8 @@ import {
 } from '../utils/wordSpeech';
 
 let sectionEl: HTMLElement | null = null;
+let contentEl: HTMLElement | null = null;
 let ctaWrapEl: HTMLElement | null = null;
-let footerEl: HTMLElement | null = null;
 let speech: WordSpeechController | null = null;
 
 let currentOutroProgress = 0;
@@ -169,13 +169,13 @@ export function completeSpeechImmediately(): void {
 
 export function setReducedMotion(reduced: boolean): void {
   if (reduced) {
+    applyContentScrollFade(1);
     completeSpeechImmediately();
   }
 }
 
 export function init(): void {
   sectionEl = document.getElementById('outro');
-  footerEl = document.getElementById('site-footer');
 
   currentOutroProgress = 0;
   currentFaceProgress = 0;
@@ -193,6 +193,7 @@ export function init(): void {
 
     const content = document.createElement('div');
     content.className = 'outro__content';
+    contentEl = content;
 
     const heading = document.createElement('h2');
     heading.id = 'outro-heading';
@@ -227,15 +228,22 @@ export function init(): void {
     const actions = document.createElement('div');
     actions.className = 'outro__actions';
 
+    const primaryRow = document.createElement('div');
+    primaryRow.className = 'outro__actions-primary';
+
+    const secondaryRow = document.createElement('div');
+    secondaryRow.className = 'outro__actions-secondary';
+
     for (const action of CONTENT.outro.actions) {
-      actions.appendChild(createActionControl(action));
+      const ctrl = createActionControl(action);
       if (action.variant === 'primary') {
-        const rowBreak = document.createElement('span');
-        rowBreak.className = 'outro__actions-break';
-        rowBreak.setAttribute('aria-hidden', 'true');
-        actions.appendChild(rowBreak);
+        primaryRow.appendChild(ctrl);
+      } else {
+        secondaryRow.appendChild(ctrl);
       }
     }
+
+    actions.append(primaryRow, secondaryRow);
 
     ctaWrapEl.append(sub, actions);
 
@@ -275,37 +283,68 @@ export function init(): void {
     };
     window.addEventListener('keydown', handleSkipKeyDown);
   }
+}
 
-  if (footerEl) {
-    const container = document.createElement('div');
-    container.className = 'container site-footer__inner';
+/**
+ * Smoothly fades and drifts the Outro text + CTA column with scroll progress (0 -> 1)
+ * so scrolling up away from Contact mirrors the smooth fade-in rather than snapping off.
+ */
+function applyContentScrollFade(progress: number): void {
+  if (!contentEl) return;
 
-    const credit = document.createElement('p');
-    credit.className = 'site-footer__credit';
-    credit.textContent = CONTENT.footer.credit;
-
-    container.appendChild(credit);
-    footerEl.replaceChildren(container);
+  if (prefersReducedMotion()) {
+    contentEl.style.visibility = 'visible';
+    contentEl.style.opacity = '1';
+    contentEl.style.transform = '';
+    contentEl.style.pointerEvents = '';
+    return;
   }
+
+  const start = CONFIG.outro.contentFadeOutEnd;
+  const end = CONFIG.outro.contentFadeOutStart;
+  const raw = Math.max(0, Math.min(1, (progress - start) / Math.max(0.05, end - start)));
+  const eased = raw * raw * (3 - 2 * raw);
+
+  if (eased <= 0.005) {
+    contentEl.style.visibility = 'hidden';
+    contentEl.style.opacity = '0';
+    contentEl.style.transform = `translate3d(0, ${CONFIG.outro.contentFadeDriftYPx}px, 0)`;
+    contentEl.style.pointerEvents = 'none';
+    return;
+  }
+
+  const driftY = (1 - eased) * CONFIG.outro.contentFadeDriftYPx;
+  contentEl.style.visibility = 'visible';
+  contentEl.style.opacity = eased.toFixed(3);
+  contentEl.style.transform = eased >= 0.998 ? '' : `translate3d(0, ${driftY.toFixed(1)}px, 0)`;
+  contentEl.style.pointerEvents = eased >= 0.4 ? '' : 'none';
 }
 
 /**
  * Progress (0 -> 1) tracks Outro scroll reassembly.
- * Triggers spoken lines once face >= 90% at rest; resets silently when scrolling back up away from Outro.
+ * Triggers spoken lines once face >= 85% at rest; fades text smoothly when scrolling back up,
+ * and resets silently only once completely faded out.
  */
 export function update(progress: number): void {
   const clamped = progress < 0 ? 0 : progress > 1 ? 1 : progress;
   currentOutroProgress = clamped;
 
   if (prefersReducedMotion()) {
+    applyContentScrollFade(1);
     showCta(true);
     return;
   }
 
-  if (clamped < CONFIG.outro.resetBelowProgress && !readyToSpeak) {
-    resetOutroToUnspoken();
-  } else if (clamped < CONFIG.outro.speechTriggerFaceProgress && speech?.isActive()) {
-    // If visitor leaves mid-speech, settle or reset cleanly so no orphan bursts linger.
+  // If visitor scrolls up mid-speech, settle words immediately so they fade out smoothly via contentEl
+  // instead of vanishing abruptly on the first scroll tick.
+  if (clamped < CONFIG.outro.speechTriggerFaceProgress && speech?.isActive()) {
+    completeSpeechImmediately();
+  }
+
+  applyContentScrollFade(clamped);
+
+  // Reset silently to unspoken only after contentEl is fully invisible (clamped <= resetBelowProgress).
+  if (clamped <= CONFIG.outro.resetBelowProgress && !readyToSpeak) {
     resetOutroToUnspoken();
   }
 
@@ -329,13 +368,10 @@ export function destroy(): void {
   if (sectionEl) {
     sectionEl.replaceChildren();
   }
-  if (footerEl) {
-    footerEl.replaceChildren();
-  }
 
   sectionEl = null;
+  contentEl = null;
   ctaWrapEl = null;
-  footerEl = null;
   speakHandler = null;
   clearHandler = null;
   openContactHandler = null;

@@ -92,8 +92,7 @@ ol {
   display: block;
 }
 
-.site-main,
-.site-footer {
+.site-main {
   position: relative;
   z-index: var(--z-content);
 }

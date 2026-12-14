@@ -14,6 +14,7 @@ import * as cardDeck from './sections/cardDeck';
 import * as contactModal from './sections/contactModal';
 import * as hero from './sections/hero';
 import * as outro from './sections/outro';
+import * as pageRuler from './sections/pageRuler';
 import * as skillSphere from './sections/skillSphere';
 import * as testimonials from './sections/testimonials';
 import { onReducedMotionChange, prefersReducedMotion } from './utils/reducedMotion';
@@ -29,7 +30,6 @@ let outroTrigger: ScrollTrigger | null = null;
 let stopResizeListener: (() => void) | null = null;
 let stopReducedMotionListener: (() => void) | null = null;
 let removeAnchorListener: (() => void) | null = null;
-let removeFooterScrollListener: (() => void) | null = null;
 
 // Shared portrait state coordinated by main.ts (modules never import each other).
 const introState = { value: 0 };
@@ -37,19 +37,7 @@ let heroDissolveProgress = 0;
 let outroReassembleProgress = 0;
 let isDestroyed = false;
 
-function syncFooterClip(): void {
-  const footer = document.getElementById('site-footer');
-  if (!footer) {
-    pixelEngine.setFaceClipBottomY(Number.POSITIVE_INFINITY);
-    return;
-  }
-  const rect = footer.getBoundingClientRect();
-  // End the portrait's bottom fade cleanly at the footer's top border whenever footer is in view.
-  pixelEngine.setFaceClipBottomY(rect.top < window.innerHeight ? rect.top : Number.POSITIVE_INFINITY);
-}
-
 function syncFaceProgress(): void {
-  syncFooterClip();
   if (prefersReducedMotion()) {
     pixelEngine.update(1);
     hero.setFaceProgress(1);
@@ -119,7 +107,6 @@ function startSmoothScroll(): void {
 
   lenis.on('scroll', () => {
     ScrollTrigger.update();
-    syncFooterClip();
   });
 
   // Drive Lenis from the single shared gsap.ticker rAF loop (seconds -> ms).
@@ -151,6 +138,7 @@ function setupScrollTriggers(): void {
   cardDeck.syncViewportMode();
 
   if (prefersReducedMotion()) {
+    document.documentElement.classList.remove('is-hero-pinned');
     heroDissolveProgress = 0;
     outroReassembleProgress = 1;
     hero.update(0);
@@ -158,6 +146,8 @@ function setupScrollTriggers(): void {
     syncFaceProgress();
     return;
   }
+
+  document.documentElement.classList.add('is-hero-pinned');
 
   const heroEl = document.getElementById('hero');
   if (heroEl) {
@@ -216,7 +206,7 @@ function playIntroAssembly(): void {
   introTween = gsap.to(introState, {
     value: 1,
     duration: CONFIG.pixels.introAssembleDurationSec,
-    ease: 'power2.out',
+    ease: 'sine.inOut',
     onUpdate: syncFaceProgress,
   });
 }
@@ -232,6 +222,19 @@ async function sampleAndApplyPortrait(width: number, height: number): Promise<bo
   } catch (error) {
     console.error(error);
     return false;
+  }
+}
+
+function scrollToY(targetY: number, immediate = false): void {
+  const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const clamped = Math.max(0, Math.min(maxY, targetY));
+  if (lenis !== null) {
+    lenis.scrollTo(clamped, { immediate });
+  } else {
+    window.scrollTo({
+      top: clamped,
+      behavior: immediate || prefersReducedMotion() ? 'auto' : 'smooth',
+    });
   }
 }
 
@@ -311,10 +314,6 @@ function init(): void {
     pixelEngine.spawnEdgeScatter(rect);
   });
 
-  cardDeck.onBuildDust((point) => {
-    pixelEngine.spawnInwardDust(point.x, point.y, point.count);
-  });
-
   cardDeck.onTrayLandDust((point) => {
     pixelEngine.spawnPixelBurst(point.x, point.y, point.count);
   });
@@ -323,17 +322,13 @@ function init(): void {
     pixelEngine.spawnSphereSpark(point.x, point.y);
   });
 
-  window.addEventListener('scroll', syncFooterClip, { passive: true });
-  removeFooterScrollListener = () => {
-    window.removeEventListener('scroll', syncFooterClip);
-  };
-
   startSmoothScroll();
   bindAnchorNavigation();
   setupScrollTriggers();
+  pageRuler.init({ scrollToY });
   ScrollTrigger.sort();
   ScrollTrigger.refresh();
-  syncFooterClip();
+  pageRuler.measure();
 
   void sampleAndApplyPortrait(window.innerWidth, window.innerHeight).then((loaded) => {
     if (loaded && !isDestroyed) {
@@ -351,6 +346,7 @@ function init(): void {
       if (!isDestroyed) {
         syncFaceProgress();
         ScrollTrigger.refresh();
+        pageRuler.measure();
       }
     });
   });
@@ -369,11 +365,13 @@ function init(): void {
     setupScrollTriggers();
     ScrollTrigger.sort();
     ScrollTrigger.refresh();
+    pageRuler.measure();
   });
 }
 
 function destroy(): void {
   isDestroyed = true;
+  document.documentElement.classList.remove('is-hero-pinned');
 
   introTween?.kill();
   introTween = null;
@@ -387,9 +385,6 @@ function destroy(): void {
   removeAnchorListener?.();
   removeAnchorListener = null;
 
-  removeFooterScrollListener?.();
-  removeFooterScrollListener = null;
-
   stopResizeListener?.();
   stopResizeListener = null;
 
@@ -400,6 +395,7 @@ function destroy(): void {
   ScrollTrigger.killAll();
 
   contactModal.destroy();
+  pageRuler.destroy();
   outro.destroy();
   testimonials.destroy();
   skillSphere.destroy();

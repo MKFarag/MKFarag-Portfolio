@@ -645,12 +645,7 @@ export function init(): void {
   heading.textContent = CONTENT.skillsSection.heading;
 
   headerMain.append(heading);
-
-  const queueBadge = document.createElement('span');
-  queueBadge.className = 'skills__queue-label';
-  queueBadge.textContent = CONTENT.skillsSection.queueLabel;
-
-  header.append(headerMain, queueBadge);
+  header.append(headerMain);
 
   stageEl = document.createElement('div');
   stageEl.className = 'skills__stage';

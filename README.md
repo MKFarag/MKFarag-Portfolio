@@ -2,7 +2,7 @@
 
 Single-page, pixel-driven personal portfolio for **Mohamed Khaled Farag — Software Engineer** (web apps, RESTful APIs, and integration & automation systems).
 
-Built with **Vite**, **strict TypeScript**, **Canvas 2D**, **GSAP + ScrollTrigger**, **Lenis**, and plain CSS custom properties (no UI framework, self-hosted `JetBrains Mono` & `Inter`).
+Built with **Vite**, **strict TypeScript**, **Canvas 2D**, lazy-loaded **Three.js** (desktop 3D Projects scene), **GSAP + ScrollTrigger**, **Lenis**, and plain CSS custom properties (no UI framework, self-hosted `JetBrains Mono` & `Inter`).
 
 ---
 
@@ -17,9 +17,12 @@ npm run dev            # http://localhost:5173
 ### Type-Check & Production Build
 
 ```bash
+npm run typecheck      # runs tsc --noEmit
 npm run build          # runs tsc --noEmit && vite build -> dist/
 npm run preview        # serves dist/ locally
 ```
+
+*(On Windows PowerShell, use `npm.cmd` if script execution policy blocks `npm.ps1`.)*
 
 ---
 
@@ -27,9 +30,12 @@ npm run preview        # serves dist/ locally
 
 | File | Purpose |
 |---|---|
-| `src/content.ts` | Single source of truth for all copy, navigation, projects, skills, education strip, outro lines, and contact form labels |
-| `src/config.ts` | All visual, timing, particle, 3D deck, skill sphere, coverflow, and contact form tunables |
+| `src/content.ts` | Single source of truth for all UI copy, navigation, skills, education strip, outro lines, ruler labels, and contact form strings |
+| `src/projects.ts` | Shared projects & categories data (`{ id, category, title, description, links: { repo?, live? } }`); categories auto-hide when empty |
+| `src/config.ts` | All visual, timing, particle, 3D scene/deck, skill sphere, coverflow, ruler, and contact form tunables |
 | `src/testimonials.ts` | Testimonials array (`{ quote, name, role, link? }`); leave empty (`[]`) to hide the section automatically |
+| `src/sections/projectsScene3d.ts` | Lazy-loaded desktop Three.js horizontal carousel, archive folders, 3D reading card, and tray (dynamically imported near viewport) |
+| `src/sections/pageRuler.ts` | Fixed desktop 60px scroll ruler with overview mode & letter-by-letter section titles; thin 2px progress bar on mobile |
 | `src/utils/contactApi.ts` | Isolated contact submission adapter (reads `import.meta.env.VITE_WEB3FORMS_KEY`) |
 | `public/portrait.png` | Transparent portrait cutout sampled by `src/engine/imageSampler.ts` |
 | `public/cv.pdf` | Resume file downloaded as `Mohamed_Khaled_CV.pdf` |
@@ -48,12 +54,12 @@ Deploy as a static Vite site with default settings:
 - **Build command:** `npm run build`
 - **Output directory:** `dist`
 
-### Before Deploy Checklist
+### Before deploy
 
 - [ ] Remove the 2 placeholder testimonials in `src/testimonials.ts` (or replace them with real consented testimonials; an empty array hides the section cleanly).
 - [ ] Confirm the latest CV file is placed at `public/cv.pdf`.
-- [ ] Add the **PharmaSaaS** GitHub repository URL in `src/content.ts` once the repo is public.
-- [ ] Add `VITE_WEB3FORMS_KEY` in **Vercel Environment Variables BEFORE the first production build** (and trigger a fresh redeploy if you add or rotate it later, because Vite bakes `VITE_*` variables into the client bundle at build time).
-- [ ] The Web3Forms access key is public by design. Spam protection relies on the honeypot (botcheck) field. If the form is ever abused, generate a new key in the Web3Forms dashboard and update `VITE_WEB3FORMS_KEY` in Vercel, then redeploy.
-- [ ] Confirm the final production domain for the canonical URL and Open Graph / Twitter meta tags in `index.html` and `src/content.ts`.
+- [ ] Keep the **PharmaSaaS** repository link in `src/projects.ts` pointing to `https://github.com/MKFarag` until the repo is public, then update it to the direct repo URL.
+- [ ] Add `VITE_WEB3FORMS_KEY` in **Vercel Environment Variables BEFORE the first build**, and trigger a fresh redeploy if you add or rotate it later (Vite bakes `VITE_*` variables into the client bundle at build time).
 - [ ] Replace `public/portrait.png` with the final high-resolution transparent cutout if needed.
+- [ ] *(Note)* The Web3Forms access key is public by design; spam protection relies on the off-screen honeypot (`botcheck`) field. If abused, rotate the key in Web3Forms, update `VITE_WEB3FORMS_KEY` in Vercel, and redeploy.
+- [ ] Confirm the canonical URL (`https://mkfarag.vercel.app/`) and Open Graph / Twitter image URLs in `index.html` match the final production domain.
