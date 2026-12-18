@@ -3,6 +3,7 @@ import gsap from 'gsap';
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
 import {
+  getCategoryLabel,
   getPopulatedCategories,
   PROJECTS,
   type Project,
@@ -16,12 +17,6 @@ export interface CardScatterRect {
   readonly top: number;
   readonly width: number;
   readonly height: number;
-}
-
-export interface PixelPointBurst {
-  readonly x: number;
-  readonly y: number;
-  readonly count: number;
 }
 
 type CardLayer = 'box' | 'overlay' | 'static';
@@ -61,7 +56,6 @@ const DEG_TO_RAD = Math.PI / 180;
 let sectionEl: HTMLElement | null = null;
 let mm: gsap.MatchMedia | null = null;
 let scatterCallback: ((rect: CardScatterRect) => void) | null = null;
-let trayLandDustCallback: ((burst: PixelPointBurst) => void) | null = null;
 let activeResizeSync: (() => void) | null = null;
 
 function clamp(value: number, min: number, max: number): number {
@@ -162,6 +156,12 @@ function createSrOnlyProjectsCatalog(): HTMLDivElement {
 
       li.append(title, description);
 
+      if (project.stack.length > 0) {
+        const stackP = document.createElement('p');
+        stackP.textContent = project.stack.slice(0, 4).join(', ');
+        li.appendChild(stackP);
+      }
+
       if (project.links.live) {
         const liveA = document.createElement('a');
         liveA.href = project.links.live;
@@ -229,6 +229,24 @@ function createOpenTopBoxShell(frontLabelText: string, labelClassName: string): 
   frontWall.append(handleSlot, boxLabel);
   box3dEl.append(backWall, bottomWall, leftWall, rightWall, frontWall);
   return box3dEl;
+}
+
+/**
+ * Renders outlined technology chips (max 4) for mobile & static cards (S3.1).
+ */
+function createProjectChipsList(project: Project): HTMLUListElement | null {
+  const stack = project.stack.slice(0, 4);
+  if (stack.length === 0) return null;
+
+  const list = document.createElement('ul');
+  list.className = 'project-card__chips';
+  for (const tech of stack) {
+    const li = document.createElement('li');
+    li.className = 'project-card__chip';
+    li.textContent = tech;
+    list.appendChild(li);
+  }
+  return list;
 }
 
 /**
@@ -407,9 +425,6 @@ function mountDesktop3DScene(): () => void {
           announce: liveRegion.announce,
           onHintChange: (text) => {
             hintEl.textContent = text;
-          },
-          onTrayLandDust: (point) => {
-            trayLandDustCallback?.(point);
           },
           onWebGLFallback: () => {
             switchToStaticFallback();
@@ -1019,13 +1034,22 @@ function mountMobileSingleDeck(): () => void {
     const front = document.createElement('div');
     front.className = 'deck-card__face deck-card__face--front';
 
-    // Card content strictly follows the standing rule: project title, description, and existing links only (NO numbers or chips).
+    // Card content (S3.1): name, category tag, description, chips, and existing links.
     const top = document.createElement('div');
     top.className = 'project-card__top';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'project-card__title-wrap';
 
     const title = document.createElement('h3');
     title.className = 'project-card__title';
     title.textContent = project.title;
+
+    const categoryTag = document.createElement('span');
+    categoryTag.className = 'project-card__category';
+    categoryTag.textContent = getCategoryLabel(project.category);
+
+    titleWrap.append(title, categoryTag);
 
     const controls = document.createElement('div');
     controls.className = 'deck-card__controls';
@@ -1070,13 +1094,18 @@ function mountMobileSingleDeck(): () => void {
     });
 
     controls.append(prevBtn, nextBtn, closeBtn);
-    top.append(title, controls);
+    top.append(titleWrap, controls);
 
     const description = document.createElement('p');
     description.className = 'project-card__description';
     description.textContent = project.description;
 
     front.append(top, description);
+
+    const chipsEl = createProjectChipsList(project);
+    if (chipsEl) {
+      front.appendChild(chipsEl);
+    }
 
     const footer = createProjectCardLinksFooter(project);
     if (footer) {
@@ -1404,15 +1433,29 @@ function mountReducedStaticGrid(): () => void {
       const front = document.createElement('div');
       front.className = 'deck-card__face deck-card__face--front projects-static-card__front';
 
+      const top = document.createElement('div');
+      top.className = 'project-card__top';
+
       const title = document.createElement('h4');
       title.className = 'project-card__title';
       title.textContent = project.title;
+
+      const catTag = document.createElement('span');
+      catTag.className = 'project-card__category';
+      catTag.textContent = group.category.label;
+
+      top.append(title, catTag);
 
       const description = document.createElement('p');
       description.className = 'project-card__description';
       description.textContent = project.description;
 
-      front.append(title, description);
+      front.append(top, description);
+
+      const chipsEl = createProjectChipsList(project);
+      if (chipsEl) {
+        front.appendChild(chipsEl);
+      }
 
       const footer = createProjectCardLinksFooter(project);
       if (footer) {
@@ -1456,10 +1499,6 @@ export function onCardScatter(handler: (rect: CardScatterRect) => void): void {
   scatterCallback = handler;
 }
 
-export function onTrayLandDust(handler: (burst: PixelPointBurst) => void): void {
-  trayLandDustCallback = handler;
-}
-
 export function syncViewportMode(): void {
   activeResizeSync?.();
 }
@@ -1498,7 +1537,6 @@ export function destroy(): void {
   mm = null;
   activeResizeSync = null;
   scatterCallback = null;
-  trayLandDustCallback = null;
   if (sectionEl) {
     sectionEl.classList.remove('projects--static', 'projects--3d', 'projects--mobile');
     sectionEl.replaceChildren();

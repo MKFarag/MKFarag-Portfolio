@@ -1,52 +1,37 @@
 import gsap from 'gsap';
 import {
-  AddEquation,
-  AdditiveBlending,
   AmbientLight,
   BoxGeometry,
-  BufferGeometry,
   CanvasTexture,
   Color,
-  CustomBlending,
   DirectionalLight,
   EdgesGeometry,
   Euler,
   ExtrudeGeometry,
-  Float32BufferAttribute,
   Group,
-  LinearFilter,
+  type Intersection,
   LineBasicMaterial,
-  LineLoop,
   LineSegments,
   Mesh,
-  MeshBasicMaterial,
   MeshStandardMaterial,
   Object3D,
-  OneFactor,
-  OneMinusSrcAlphaFactor,
-  OrthographicCamera,
-  Path,
   PCFSoftShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
   PointLight,
   Quaternion,
   Raycaster,
-  RGBAFormat,
   Scene,
-  ShaderMaterial,
   Shape,
-  ShapeGeometry,
   SRGBColorSpace,
   Vector2,
   Vector3,
   WebGLRenderer,
-  WebGLRenderTarget,
 } from 'three';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
-import { type PopulatedProjectCategory, type Project } from '../projects';
+import { getCategoryLabel, type PopulatedProjectCategory, type Project } from '../projects';
 
 export type SceneState =
   | 'shelf'
@@ -54,16 +39,12 @@ export type SceneState =
   | 'selected'
   | 'opening'
   | 'reading'
-  | 'throwing'
-  | 'deselecting'
-  | 'resetting';
-
-export type CardStyle = 'simple' | 'layered';
+  | 'returning'
+  | 'deselecting';
 
 export interface Projects3DCallbacks {
   readonly announce: (message: string) => void;
   readonly onHintChange: (hintText: string) => void;
-  readonly onTrayLandDust: (point: { x: number; y: number; count: number }) => void;
   readonly onWebGLFallback: () => void;
 }
 
@@ -83,71 +64,27 @@ interface CardButtonHotspot {
   readonly kind: 'live' | 'repo';
 }
 
-interface CardKeySpec {
-  readonly kind: 'live' | 'repo';
-  readonly label: string;
-  readonly url: string;
-}
-
-interface CardKeyRuntime {
-  readonly index: number;
-  readonly spec: CardKeySpec;
-  readonly group: Group;
-  readonly hitMesh: Mesh;
-  readonly bodyMat: MeshStandardMaterial;
-  readonly rimMat: LineBasicMaterial;
-  readonly labelCanvas: HTMLCanvasElement;
-  readonly labelTex: CanvasTexture;
-  readonly baseX: number;
-  readonly baseY: number;
-  readonly baseZ: number;
-  hoverAmount: number;
-  pressAmount: number;
-  lastHighlighted: boolean;
-}
-
 interface CardRuntime {
   readonly project: Project;
-  readonly style: CardStyle;
   readonly root: Group;
+  readonly faceMesh: Mesh;
   readonly hitMeshes: Mesh[];
   readonly homeBoxIndex: number;
   readonly homeFolderIndex: number;
   readonly baseDimensions: { readonly w: number; readonly h: number; readonly t: number };
-  // Simple card style members (undefined when style === 'layered')
-  readonly simpleFaceMesh: Mesh | null;
-  readonly simpleCanvas: HTMLCanvasElement | null;
-  readonly simpleTex: CanvasTexture | null;
-  simpleButtons: CardButtonHotspot[];
-  simpleDrawKey: string;
-  // Layered card style members (undefined/empty when style === 'simple')
-  readonly edgeLoopMat: LineBasicMaterial | null;
-  readonly screenGroup: Group | null;
-  readonly sheenMesh: Mesh | null;
-  readonly tabGroup: Group | null;
-  readonly tabShadowMesh: Mesh | null;
-  readonly tabCanvas: HTMLCanvasElement | null;
-  readonly tabTex: CanvasTexture | null;
-  readonly screenCanvas: HTMLCanvasElement | null;
-  readonly screenTex: CanvasTexture | null;
-  readonly keys: CardKeyRuntime[];
-  readonly keyHitMeshes: Mesh[];
-  readonly tabBaseY: number;
-  readonly tabBaseZ: number;
-  tabDrawKey: string;
-  // Shared runtime state
-  location: 'box' | 'reading' | 'tray';
+  readonly canvas: HTMLCanvasElement;
+  readonly tex: CanvasTexture;
+  readonly backCanvas: HTMLCanvasElement;
+  readonly backTex: CanvasTexture;
+  buttons: CardButtonHotspot[];
+  drawKey: string;
+  backDrawKey: string;
+  location: 'box' | 'reading';
   busy: boolean;
   hoveredBtn: number;
   focusedBtn: number;
-  pressedBtn: number;
   tabHovered: boolean;
   tabFocused: boolean;
-  trayFocused: boolean;
-  // Tray placement (local to tray group)
-  trayOffX: number;
-  trayOffZ: number;
-  trayYaw: number;
 }
 
 interface BoxRuntime {
@@ -163,17 +100,17 @@ interface BoxRuntime {
   readonly frontTex: CanvasTexture;
   readonly cards: CardRuntime[];
   readonly phase: number;
+  inFrontScene: boolean;
   opacity: number;
   lastAppliedOpacity: number;
   lidTarget: number;
   lidCurrent: number;
-  resetLidOpen: boolean;
-  resetFastLid: boolean;
   openAtMs: number;
   hovered: boolean;
   focused: boolean;
   frontStateKey: string;
-  currentLayer: 0 | 1;
+  selectedTargetScale: number;
+  returningToRow: boolean;
 }
 
 interface ActiveFlight {
@@ -186,70 +123,14 @@ interface ActiveFlight {
 
 type QueuedAction =
   | { readonly type: 'select-box'; readonly index: number }
-  | { readonly type: 'open-card'; readonly card: CardRuntime; readonly fromTray: boolean }
-  | { readonly type: 'throw-card'; readonly restoreFocus: boolean }
+  | { readonly type: 'switch-box'; readonly index: number }
+  | { readonly type: 'open-card'; readonly card: CardRuntime }
+  | { readonly type: 'return-card'; readonly restoreFocus: boolean }
   | { readonly type: 'deselect-box'; readonly restoreFocus: boolean }
-  | { readonly type: 'reset' }
   | null;
 
-const LOGICAL_CARD_W = 512;
-const LOGICAL_CARD_H = 336;
 const COLOR_EDGE_FOCUS = new Color(0x3dff8a);
-const COLOR_EDGE_NEUTRAL = new Color(0xd0d0d0);
-const COLOR_KEY_RIM_LIVE = new Color(0x3dff8a);
-const COLOR_KEY_RIM_REPO = new Color(0x6e6e6e);
-const COLOR_KEY_RIM_REPO_HOVER = new Color(0x3dff8a);
-
-const BLUR_VERTEX_SHADER = `
-varying vec2 vUv;
-void main() {
-  vUv = uv;
-  gl_Position = vec4(position.xy, 0.0, 1.0);
-}
-`;
-
-// Separable 9-tap-equivalent Gaussian blur via 5 hardware-bilinear taps (premultiplied linear RGBA)
-const BLUR_FRAGMENT_SHADER = `
-precision mediump float;
-uniform sampler2D tDiffuse;
-uniform vec2 uStep;
-varying vec2 vUv;
-void main() {
-  vec4 sum = texture2D(tDiffuse, vUv) * 0.20236;
-  sum += (texture2D(tDiffuse, vUv + uStep * 1.409199) + texture2D(tDiffuse, vUv - uStep * 1.409199)) * 0.303053;
-  sum += (texture2D(tDiffuse, vUv + uStep * 3.297934) + texture2D(tDiffuse, vUv - uStep * 3.297934)) * 0.095766;
-  gl_FragColor = sum;
-}
-`;
-
-// Composites blurred premultiplied linear RT onto sRGB screen canvas with exact alpha preservation
-const COMPOSITE_FRAGMENT_SHADER = `
-precision mediump float;
-uniform sampler2D tDiffuse;
-varying vec2 vUv;
-void main() {
-  vec4 c = texture2D(tDiffuse, vUv);
-  if (c.a <= 0.001) {
-    gl_FragColor = vec4(0.0);
-    return;
-  }
-  vec3 lin = clamp(c.rgb / c.a, 0.0, 1.0);
-  vec3 srgb = mix(lin * 12.92, 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, lin));
-  gl_FragColor = vec4(srgb * c.a, c.a);
-}
-`;
-
-function resolveCardStyle(): CardStyle {
-  try {
-    const param = new URLSearchParams(window.location.search).get('card')?.toLowerCase();
-    if (param === 'simple' || param === 'layered') {
-      return param;
-    }
-  } catch {
-    // ignore URL parse errors
-  }
-  return CONFIG.projects.cardStyle;
-}
+const Y_AXIS = new Vector3(0, 1, 0);
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -267,17 +148,49 @@ function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) * 0.5;
 }
 
+/**
+ * Segment 1 rail curve (u in [0..1]): gentle start (f'(0)=0) into constant cruise (f'(1)=4/3)
+ * so the handoff into the Cubic Hermite glide is strictly C1-continuous (zero mid-air pause/kink).
+ */
+function railExtractEase(u: number): number {
+  return (u < 0.5 ? 2 * u * u : 2 * u - 0.5) / 1.5;
+}
+
+function evalCubicHermite(
+  p0: Vector3,
+  v0: Vector3,
+  p1: Vector3,
+  u: number,
+  out: Vector3,
+): Vector3 {
+  const u2 = u * u;
+  const u3 = u2 * u;
+  const h00 = 2 * u3 - 3 * u2 + 1;
+  const h10 = u3 - 2 * u2 + u;
+  const h01 = -2 * u3 + 3 * u2;
+  return out.set(
+    h00 * p0.x + h10 * v0.x + h01 * p1.x,
+    h00 * p0.y + h10 * v0.y + h01 * p1.y,
+    h00 * p0.z + h10 * v0.z + h01 * p1.z,
+  );
+}
+
+function smoothstep01(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
   return 1 - inv * inv * inv;
 }
 
-function setLayerRecursive(obj: Object3D, layer: 0 | 1): void {
-  obj.layers.set(layer);
-  for (let i = 0; i < obj.children.length; i++) {
-    const ch = obj.children[i];
-    if (ch) setLayerRecursive(ch, layer);
+function alignQuaternionShortestPath(from: Quaternion, to: Quaternion, out: Quaternion): Quaternion {
+  out.copy(to);
+  if (from.dot(out) < 0) {
+    out.set(-out.x, -out.y, -out.z, -out.w);
   }
+  return out;
 }
 
 function createRoundedRectShape(width: number, height: number, radius: number): Shape {
@@ -295,56 +208,6 @@ function createRoundedRectShape(width: number, height: number, radius: number): 
   shape.lineTo(-hw, -hh + r);
   shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
   return shape;
-}
-
-function createRoundedRectHolePath(width: number, height: number, radius: number): Path {
-  const hw = width * 0.5;
-  const hh = height * 0.5;
-  const r = Math.min(radius, hw * 0.48, hh * 0.48);
-  const hole = new Path();
-  hole.moveTo(-hw + r, -hh);
-  hole.quadraticCurveTo(-hw, -hh, -hw, -hh + r);
-  hole.lineTo(-hw, hh - r);
-  hole.quadraticCurveTo(-hw, hh, -hw + r, hh);
-  hole.lineTo(hw - r, hh);
-  hole.quadraticCurveTo(hw, hh, hw, hh - r);
-  hole.lineTo(hw, -hh + r);
-  hole.quadraticCurveTo(hw, -hh, hw - r, -hh);
-  hole.lineTo(-hw + r, -hh);
-  return hole;
-}
-
-function createRoundedRectOutlineGeometry(
-  width: number,
-  height: number,
-  radius: number,
-  z: number,
-  segments = 5,
-): BufferGeometry {
-  const shape = createRoundedRectShape(width, height, radius);
-  const pts = shape.getPoints(segments);
-  const positions = new Float32Array(pts.length * 3);
-  for (let i = 0; i < pts.length; i++) {
-    const p = pts[i]!;
-    positions[i * 3] = p.x;
-    positions[i * 3 + 1] = p.y;
-    positions[i * 3 + 2] = z;
-  }
-  const geo = new BufferGeometry();
-  geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
-  return geo;
-}
-
-function normalizeShapeGeometryUVs(geo: ShapeGeometry, width: number, height: number): void {
-  const pos = geo.attributes.position;
-  const uv = geo.attributes.uv;
-  if (!pos || !uv) return;
-  const invW = 1 / Math.max(0.0001, width);
-  const invH = 1 / Math.max(0.0001, height);
-  for (let i = 0; i < pos.count; i++) {
-    uv.setXY(i, pos.getX(i) * invW + 0.5, pos.getY(i) * invH + 0.5);
-  }
-  uv.needsUpdate = true;
 }
 
 function drawSpacedText(
@@ -369,6 +232,33 @@ function drawSpacedText(
     const ch = chars[i] ?? '';
     ctx.fillText(ch, x, y);
     x += (widths[i] ?? 0) + trackingPx;
+  }
+}
+
+function measureTrackedTextWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  trackingPx: number,
+): number {
+  const chars = Array.from(text);
+  let total = 0;
+  for (let i = 0; i < chars.length; i++) {
+    total += ctx.measureText(chars[i] ?? '').width + (i < chars.length - 1 ? trackingPx : 0);
+  }
+  return total;
+}
+
+function drawTrackedTextLeft(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  startX: number,
+  y: number,
+  trackingPx: number,
+): void {
+  let cursorX = startX;
+  for (const ch of text) {
+    ctx.fillText(ch, cursorX, y);
+    cursorX += ctx.measureText(ch).width + trackingPx;
   }
 }
 
@@ -420,7 +310,7 @@ function measureWrappedLines(
 }
 
 /**
- * Baseline box front wall texture (exact pixel-for-pixel match to CSS box & baseline):
+ * Exact approved box front wall look:
  * #1d1d1d -> #121212 vertical gradient, bright top rim, white pixel-notched top corners,
  * dark recessed horizontal slot notch, and thin wide-tracked sans category label.
  */
@@ -476,11 +366,11 @@ function paintBoxFrontWall(
   ctx.lineWidth = 2;
   ctx.strokeRect(slotX, slotY, slotW, slotH);
 
-  const fontSize = Math.round(h * (13 / 126));
+  const fontSize = Math.round(w * (13 / 209));
   ctx.font = `300 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
   ctx.textBaseline = 'middle';
   ctx.fillStyle = focused ? '#3DFF8A' : hovered ? '#D6D6D6' : '#A6A6A6';
-  drawSpacedText(ctx, label.toUpperCase(), w * 0.5, Math.round(h * 0.85), Math.round(fontSize * 0.34));
+  drawSpacedText(ctx, label.toUpperCase(), w * 0.5, Math.round(h * 0.86), Math.round(fontSize * 0.34));
 }
 
 function createLidTexture(maxAnisotropy: number, underside = false): CanvasTexture {
@@ -543,7 +433,7 @@ function createSideWallTexture(
 ): CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 384;
-  c.height = 310;
+  c.height = 355;
   const ctx = c.getContext('2d');
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, c.height);
@@ -597,219 +487,335 @@ function createFloorDotTexture(maxAnisotropy: number): CanvasTexture {
   return tex;
 }
 
-function createTrayPlateTexture(maxAnisotropy: number): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 336;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    const grad = ctx.createLinearGradient(0, 0, 0, c.height);
-    grad.addColorStop(0, '#121212');
-    grad.addColorStop(1, '#090909');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, c.width, c.height);
+/**
+ * Archival card BACK texture (visible when filed back-facing inside the open box and during initial lift):
+ * - Same crisp top tab band (green uppercase mono project title + right-aligned muted category + green hairline)
+ * - Clean matte dark archival body with recessed inner frame & pixel dot-grid (no details leaked while filed)
+ */
+function drawCardBack(card: CardRuntime, force = false): void {
+  const cfg = CONFIG.cardDeck.scene3d;
+  const W = cfg.cardLogicalW;
+  const H = cfg.cardLogicalH;
 
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.08)';
-    const step = 24;
-    for (let y = 16; y < c.height - 12; y += step) {
-      for (let x = 16; x < c.width - 12; x += step) {
-        ctx.fillRect(x, y, 2.5, 2.5);
-      }
-    }
+  const isFocused = card.tabFocused;
+  const isTabHighlight = card.tabHovered || card.tabFocused;
+  const nextKey = `${card.location}|${isTabHighlight ? 1 : 0}|${isFocused ? 1 : 0}`;
+  if (!force && card.backDrawKey === nextKey) return;
+  card.backDrawKey = nextKey;
 
-    ctx.strokeStyle = '#3c3c3c';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(1.5, 1.5, c.width - 3, c.height - 3);
+  const ctx = card.backCanvas.getContext('2d');
+  if (!ctx) return;
 
-    drawCornerBracket(ctx, 0, 0, 22, 4.5, 'tl', 'rgba(242, 242, 242, 0.56)');
-    drawCornerBracket(ctx, c.width, c.height, 22, 4.5, 'br', 'rgba(242, 242, 242, 0.56)');
-  }
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
+  const scaleX = card.backCanvas.width / W;
+  const scaleY = card.backCanvas.height / H;
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
-function createCardBackTexture(maxAnisotropy: number): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 336;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    ctx.fillStyle = '#0c0c0c';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.strokeStyle = 'rgba(242, 242, 242, 0.16)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(1, 1, c.width - 2, c.height - 2);
-    ctx.strokeStyle = 'rgba(242, 242, 242, 0.08)';
-    ctx.strokeRect(18, 18, c.width - 36, c.height - 36);
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.1)';
-    for (let y = 30; y < c.height - 26; y += 20) {
-      for (let x = 30; x < c.width - 26; x += 20) {
-        ctx.fillRect(x, y, 2, 2);
-      }
+  const p = card.project;
+  const tabH = 54;
+
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#101112');
+  bg.addColorStop(1, '#08090a');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Recessed inner archival back panel + pixel dot-grid below the tab band
+  const innerPad = 20;
+  const innerTop = tabH + 16;
+  const innerW = W - innerPad * 2;
+  const innerH = H - innerTop - innerPad;
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.014)';
+  ctx.fillRect(innerPad, innerTop, innerW, innerH);
+  ctx.strokeStyle = 'rgba(242, 242, 242, 0.1)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(innerPad + 0.5, innerTop + 0.5, innerW - 1, innerH - 1);
+
+  ctx.fillStyle = 'rgba(242, 242, 242, 0.09)';
+  for (let y = innerTop + 14; y < innerTop + innerH - 10; y += 16) {
+    for (let x = innerPad + 14; x < innerPad + innerW - 10; x += 16) {
+      ctx.fillRect(x, y, 1.8, 1.8);
     }
   }
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
 
-function createScreenSheenTexture(): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 256);
-    const grad = ctx.createLinearGradient(0, 0, 256, 256);
-    grad.addColorStop(0.0, 'rgba(255, 255, 255, 0)');
-    grad.addColorStop(0.36, 'rgba(255, 255, 255, 0)');
-    grad.addColorStop(0.48, 'rgba(255, 255, 255, 0.14)');
-    grad.addColorStop(0.54, 'rgba(255, 255, 255, 0.06)');
-    grad.addColorStop(0.66, 'rgba(255, 255, 255, 0)');
-    grad.addColorStop(1.0, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 256, 256);
+  // Top tab band (visible above box rim when filed)
+  const bandGrad = ctx.createLinearGradient(0, 0, 0, tabH);
+  if (isTabHighlight) {
+    bandGrad.addColorStop(0, '#222624');
+    bandGrad.addColorStop(1, '#191c1a');
+  } else {
+    bandGrad.addColorStop(0, '#171818');
+    bandGrad.addColorStop(1, '#121313');
   }
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  return tex;
-}
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, 0, W, tabH);
 
-function createSoftDropShadowTexture(): CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const ctx = c.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, 256, 128);
-    ctx.save();
-    ctx.filter = 'blur(12px)';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
-    ctx.fillRect(24, 22, 208, 84);
-    ctx.restore();
+  // Thin green hairline under top band
+  ctx.fillStyle = isTabHighlight ? 'rgba(61, 255, 138, 0.72)' : 'rgba(61, 255, 138, 0.42)';
+  ctx.fillRect(0, tabH, W, 1.5);
+
+  // Outer perimeter & corner notches
+  const borderCol = isFocused
+    ? '#3DFF8A'
+    : isTabHighlight
+      ? 'rgba(242, 242, 242, 0.62)'
+      : 'rgba(242, 242, 242, 0.22)';
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = isFocused ? 2.5 : 1.5;
+  ctx.strokeRect(0.75, 0.75, W - 1.5, H - 1.5);
+
+  ctx.fillStyle = isFocused || isTabHighlight ? '#3DFF8A' : 'rgba(242, 242, 242, 0.56)';
+  ctx.fillRect(0, 0, W, 2.5);
+
+  const bracketCol = isFocused ? '#3DFF8A' : 'rgba(242, 242, 242, 0.45)';
+  drawCornerBracket(ctx, 0, 0, 11, 2.5, 'tl', bracketCol);
+  drawCornerBracket(ctx, W, H, 11, 2.5, 'br', bracketCol);
+
+  const padX = 24;
+  const catLabel = getCategoryLabel(p.category).toUpperCase();
+  ctx.font = '500 11.5px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+  const catTrack = 1.4;
+  const catW = measureTrackedTextWidth(ctx, catLabel, catTrack);
+  const catStartX = W - padX - catW;
+  ctx.fillStyle = '#949494';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  drawTrackedTextLeft(ctx, catLabel, catStartX, tabH * 0.5 + 1, catTrack);
+
+  let titleX = padX;
+  if (isTabHighlight && card.location === 'box') {
+    ctx.fillStyle = '#3DFF8A';
+    ctx.fillRect(padX, Math.round(tabH * 0.5 - 2), 11, 4);
+    titleX = padX + 18;
   }
-  const tex = new CanvasTexture(c);
-  tex.colorSpace = SRGBColorSpace;
-  return tex;
+
+  const titleUpper = p.title.toUpperCase();
+  const maxTitleW = Math.max(120, catStartX - titleX - 16);
+  let titleSize = 18;
+  let titleTrack = 1.2;
+  ctx.font = `600 ${titleSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+  while (titleSize > 13 && measureTrackedTextWidth(ctx, titleUpper, titleTrack) > maxTitleW) {
+    titleSize -= 1;
+    titleTrack = Math.max(0.5, titleTrack - 0.15);
+    ctx.font = `600 ${titleSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+  }
+  ctx.fillStyle = '#3DFF8A';
+  drawTrackedTextLeft(ctx, titleUpper, titleX, tabH * 0.5 + 1, titleTrack);
+
+  card.backTex.needsUpdate = true;
 }
 
 /**
- * Paints the 'simple' style card face (single texture on beveled 0.08 slab):
- * green name band, description up to 4 lines, and Live/GitHub hotspot buttons with hover redraw.
+ * S3.2 Card face texture drawn in 512x376 logical space (1024x752 base, 1536x1128 on high-DPR):
+ * - Subtle dot-grid pattern on body
+ * - Top band with project name in green #3DFF8A (uppercase mono 600) and category tag right-aligned in muted gray
+ * - Thin green line (~40% opacity) under top band
+ * - Description (up to 4 lines, ~20px, #b8b8b8)
+ * - Outlined tech chips (wrap to second row)
+ * - Live ↗ (green outline, first) and GitHub → (outlined) UV hotspots with hover redraw
  */
-function drawSimpleCardFace(card: CardRuntime, force = false): void {
-  if (!card.simpleCanvas || !card.simpleTex) return;
+function drawCardFace(card: CardRuntime, force = false): void {
+  const cfg = CONFIG.cardDeck.scene3d;
+  const W = cfg.cardLogicalW;
+  const H = cfg.cardLogicalH;
 
   const isReading = card.location === 'reading';
-  const isFocused = card.tabFocused || card.trayFocused;
+  const isFocused = card.tabFocused;
   const isTabHighlight = card.tabHovered || card.tabFocused;
   const activeBtn = card.hoveredBtn >= 0 ? card.hoveredBtn : card.focusedBtn;
   const nextKey = `${card.location}|${isTabHighlight ? 1 : 0}|${isFocused ? 1 : 0}|${activeBtn}`;
-  if (!force && card.simpleDrawKey === nextKey) return;
-  card.simpleDrawKey = nextKey;
+  if (!force && card.drawKey === nextKey) return;
+  card.drawKey = nextKey;
 
-  const canvas = card.simpleCanvas;
-  const ctx = canvas.getContext('2d');
+  const ctx = card.canvas.getContext('2d');
   if (!ctx) return;
 
-  const scaleX = canvas.width / LOGICAL_CARD_W;
-  const scaleY = canvas.height / LOGICAL_CARD_H;
+  const scaleX = card.canvas.width / W;
+  const scaleY = card.canvas.height / H;
   ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
 
   const p = card.project;
   const copy = CONTENT.projectsSection;
 
-  const bg = ctx.createLinearGradient(0, 0, 0, LOGICAL_CARD_H);
-  bg.addColorStop(0, '#0e0e0f');
-  bg.addColorStop(1, '#080809');
+  // Body surface gradient
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#101112');
+  bg.addColorStop(1, '#08090a');
   ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, LOGICAL_CARD_W, LOGICAL_CARD_H);
+  ctx.fillRect(0, 0, W, H);
 
-  // Top folder name band
-  const tabH = 62;
-  ctx.fillStyle = isTabHighlight ? '#212221' : isReading ? '#131414' : '#151616';
-  ctx.fillRect(0, 0, LOGICAL_CARD_W, tabH);
+  // Subtle dot-grid pattern across the body below the top band
+  const tabH = 54;
+  ctx.fillStyle = 'rgba(242, 242, 242, 0.045)';
+  const dotStep = 14;
+  for (let y = tabH + 12; y < H - 10; y += dotStep) {
+    for (let x = 14; x < W - 10; x += dotStep) {
+      ctx.fillRect(x, y, 1.3, 1.3);
+    }
+  }
 
-  ctx.fillStyle = isTabHighlight ? 'rgba(242, 242, 242, 0.34)' : 'rgba(242, 242, 242, 0.15)';
-  ctx.fillRect(0, tabH, LOGICAL_CARD_W, 1.2);
+  // Top band
+  const bandGrad = ctx.createLinearGradient(0, 0, 0, tabH);
+  if (isTabHighlight) {
+    bandGrad.addColorStop(0, '#222624');
+    bandGrad.addColorStop(1, '#191c1a');
+  } else {
+    bandGrad.addColorStop(0, '#171818');
+    bandGrad.addColorStop(1, '#121313');
+  }
+  ctx.fillStyle = bandGrad;
+  ctx.fillRect(0, 0, W, tabH);
+
+  // Thin green line (~40% opacity) directly under top band
+  ctx.fillStyle = isTabHighlight ? 'rgba(61, 255, 138, 0.68)' : 'rgba(61, 255, 138, 0.4)';
+  ctx.fillRect(0, tabH, W, 1.5);
 
   // Subtle perimeter frame
   const borderCol = isFocused
     ? '#3DFF8A'
     : isTabHighlight
-      ? 'rgba(242, 242, 242, 0.65)'
+      ? 'rgba(242, 242, 242, 0.62)'
       : isReading
-        ? 'rgba(242, 242, 242, 0.34)'
-        : 'rgba(242, 242, 242, 0.24)';
+        ? 'rgba(242, 242, 242, 0.32)'
+        : 'rgba(242, 242, 242, 0.22)';
   ctx.strokeStyle = borderCol;
-  ctx.lineWidth = isFocused ? 2.5 : 1.6;
-  ctx.strokeRect(1, 1, LOGICAL_CARD_W - 2, LOGICAL_CARD_H - 2);
+  ctx.lineWidth = isFocused ? 2.5 : 1.5;
+  ctx.strokeRect(0.75, 0.75, W - 1.5, H - 1.5);
 
-  // Crisp top rim
-  ctx.fillStyle = isFocused || isTabHighlight ? '#3DFF8A' : isReading ? '#8c8c8c' : 'rgba(242, 242, 242, 0.56)';
-  ctx.fillRect(0, 0, LOGICAL_CARD_W, 3);
+  // Crisp top rim & corner notches
+  ctx.fillStyle =
+    isFocused || isTabHighlight
+      ? '#3DFF8A'
+      : isReading
+        ? 'rgba(242, 242, 242, 0.68)'
+        : 'rgba(242, 242, 242, 0.54)';
+  ctx.fillRect(0, 0, W, 2.5);
 
-  // Pixel corner notches
-  const bracketCol = isFocused ? '#3DFF8A' : isReading ? '#b4b4b4' : 'rgba(242, 242, 242, 0.45)';
-  drawCornerBracket(ctx, 0, 0, 12, 2.5, 'tl', bracketCol);
-  drawCornerBracket(ctx, LOGICAL_CARD_W, LOGICAL_CARD_H, 12, 2.5, 'br', bracketCol);
+  const bracketCol = isFocused ? '#3DFF8A' : isReading ? '#b8b8b8' : 'rgba(242, 242, 242, 0.45)';
+  drawCornerBracket(ctx, 0, 0, 11, 2.5, 'tl', bracketCol);
+  drawCornerBracket(ctx, W, H, 11, 2.5, 'br', bracketCol);
 
-  let titleX = 28;
-  if (isTabHighlight && card.location === 'box') {
-    ctx.fillStyle = '#3DFF8A';
-    ctx.fillRect(24, Math.round(tabH * 0.5 - 2), 14, 4);
-    titleX = 46;
-  }
+  const padX = 24;
+  const maxW = W - padX * 2;
 
-  // Green #3DFF8A uppercase mono project title
+  // Category tag right-aligned in muted gray
+  const catLabel = getCategoryLabel(p.category).toUpperCase();
+  ctx.font = '500 11.5px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+  const catTrack = 1.4;
+  const catW = measureTrackedTextWidth(ctx, catLabel, catTrack);
+  const catStartX = W - padX - catW;
+  ctx.fillStyle = '#949494';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = isTabHighlight ? '#7EFFB2' : '#3DFF8A';
-  ctx.font = '600 20px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
-  const titleUpper = p.title.toUpperCase();
-  let cursorX = titleX;
-  const tracking = 1.1;
-  for (const ch of titleUpper) {
-    ctx.fillText(ch, cursorX, tabH * 0.5 + 1);
-    cursorX += ctx.measureText(ch).width + tracking;
+  drawTrackedTextLeft(ctx, catLabel, catStartX, tabH * 0.5 + 1, catTrack);
+
+  // Project name in green #3DFF8A (uppercase mono 600)
+  let titleX = padX;
+  if (isTabHighlight && card.location === 'box') {
+    ctx.fillStyle = '#3DFF8A';
+    ctx.fillRect(padX, Math.round(tabH * 0.5 - 2), 11, 4);
+    titleX = padX + 18;
   }
 
-  // Description up to 4 lines with generous padding
-  const padX = 28;
-  const maxW = LOGICAL_CARD_W - padX * 2;
+  const titleUpper = p.title.toUpperCase();
+  const maxTitleW = Math.max(120, catStartX - titleX - 16);
+  let titleFont = 18.5;
+  let titleTrack = 1.0;
+  while (titleFont >= 13) {
+    ctx.font = `600 ${titleFont}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
+    if (measureTrackedTextWidth(ctx, titleUpper, titleTrack) <= maxTitleW) break;
+    titleFont -= 0.75;
+    titleTrack = Math.max(0.4, titleTrack - 0.12);
+  }
+  ctx.fillStyle = isTabHighlight ? '#7EFFB2' : '#3DFF8A';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  drawTrackedTextLeft(ctx, titleUpper, titleX, tabH * 0.5 + 1, titleTrack);
+
+  // Description (up to 4 lines, ~20px, #b8b8b8)
   const hasLinks = Boolean(p.links.live || p.links.repo);
-  let descFont = 17;
+  let descFont = 20;
   let lines: string[] = [];
-  while (descFont >= 13.5) {
+  while (descFont >= 14) {
     ctx.font = `400 ${descFont}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
     lines = measureWrappedLines(ctx, p.description, maxW);
     if (lines.length <= 4) break;
     descFont -= 0.75;
   }
-  const lineH = Math.round(descFont * 1.54);
-  const blockH = lines.length * lineH;
-  const bandTop = 86;
-  const bandBottom = hasLinks ? 248 : 304;
-  const startY = Math.round(bandTop + Math.max(0, (bandBottom - bandTop - blockH) * 0.35));
+  const lineH = Math.round(descFont * 1.4);
+  const visibleLineCount = Math.min(4, lines.length);
+  const descBlockH = visibleLineCount * lineH;
 
-  ctx.fillStyle = '#D8D8D8';
+  // Measure chip layout (outlined chips wrapping cleanly to a second row)
+  const chips = p.stack.slice(0, 4);
+  ctx.font = '500 11.5px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+  const chipH = 25;
+  const chipPadX = 9;
+  const chipGapX = 8;
+  const chipGapY = 8;
+  interface ChipLayout {
+    readonly text: string;
+    readonly x: number;
+    readonly y: number;
+    readonly w: number;
+  }
+  const chipPositions: ChipLayout[] = [];
+  let cx = padX;
+  let cy = 0;
+  for (const label of chips) {
+    const tw = ctx.measureText(label).width;
+    const cw = Math.ceil(tw + chipPadX * 2);
+    if (cx > padX && cx + cw > padX + maxW) {
+      cx = padX;
+      cy += chipH + chipGapY;
+    }
+    chipPositions.push({ text: label, x: cx, y: cy, w: cw });
+    cx += cw + chipGapX;
+  }
+  const chipsBlockH = chipPositions.length > 0 ? cy + chipH : 0;
+
+  const contentTop = tabH + 18;
+  const contentBottom = hasLinks ? 298 : H - 24;
+  const gapDescChips = chipPositions.length > 0 ? 16 : 0;
+  const totalContentH = descBlockH + gapDescChips + chipsBlockH;
+  const startY = Math.round(
+    contentTop + Math.max(0, (contentBottom - contentTop - totalContentH) * 0.32),
+  );
+
+  // Draw description lines
+  ctx.font = `400 ${descFont}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+  ctx.fillStyle = '#b8b8b8';
+  ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  const count = Math.min(4, lines.length);
-  for (let i = 0; i < count; i++) {
+  for (let i = 0; i < visibleLineCount; i++) {
     ctx.fillText(lines[i] ?? '', padX, startY + i * lineH);
   }
 
-  // Buttons drawn on the face as raycast hotspots
+  // Draw outlined chips
+  if (chipPositions.length > 0) {
+    const chipsTop = startY + descBlockH + gapDescChips;
+    ctx.font = '500 11.5px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const ch of chipPositions) {
+      const y = chipsTop + ch.y;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+      ctx.fillRect(ch.x, y, ch.w, chipH);
+      ctx.strokeStyle = 'rgba(242, 242, 242, 0.24)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ch.x + 0.5, y + 0.5, ch.w - 1, chipH - 1);
+      ctx.fillStyle = '#d4d4d4';
+      ctx.fillText(ch.text, ch.x + ch.w * 0.5, y + chipH * 0.5 + 0.5);
+    }
+  }
+
+  // Draw Live ↗ and GitHub → buttons as UV raycast hotspots
   const buttons: CardButtonHotspot[] = [];
   if (hasLinks) {
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.13)';
-    ctx.fillRect(padX, 260, maxW, 1);
+    ctx.fillStyle = 'rgba(242, 242, 242, 0.12)';
+    ctx.fillRect(padX, 304, maxW, 1);
 
     let bx = padX;
-    const by = 274;
+    const by = 317;
     const bh = 38;
 
     const drawBtn = (label: string, url: string, kind: 'live' | 'repo'): void => {
@@ -817,9 +823,9 @@ function drawSimpleCardFace(card: CardRuntime, force = false): void {
       const isBtnHover = isReading && activeBtn === idx;
       const isLive = kind === 'live';
 
-      ctx.font = '500 14.5px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
+      ctx.font = '500 14px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
       const labelW = ctx.measureText(label).width;
-      const bw = Math.ceil(labelW + 30);
+      const bw = Math.ceil(labelW + 28);
 
       if (isBtnHover) {
         ctx.fillStyle = isLive ? '#3DFF8A' : 'rgba(61, 255, 138, 0.14)';
@@ -853,203 +859,9 @@ function drawSimpleCardFace(card: CardRuntime, force = false): void {
     }
   }
 
-  card.simpleButtons = buttons;
-  card.simpleTex.needsUpdate = true;
-}
-
-/**
- * Paints the 'layered' style recessed OLED screen texture.
- */
-function paintLayeredScreen(card: CardRuntime): void {
-  if (!card.screenCanvas || !card.screenTex) return;
-  const canvas = card.screenCanvas;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-  const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, '#0a0b0c');
-  bg.addColorStop(0.55, '#08090a');
-  bg.addColorStop(1, '#060708');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-
-  const topShade = ctx.createLinearGradient(0, 0, 0, 96);
-  topShade.addColorStop(0, 'rgba(0, 0, 0, 0.55)');
-  topShade.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = topShade;
-  ctx.fillRect(0, 0, w, 96);
-
-  ctx.fillStyle = 'rgba(242, 242, 242, 0.028)';
-  for (let y = 32; y < h - 24; y += 28) {
-    for (let x = 32; x < w - 24; x += 28) {
-      ctx.fillRect(x, y, 2, 2);
-    }
-  }
-
-  ctx.strokeStyle = 'rgba(242, 242, 242, 0.075)';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(10, 10, w - 20, h - 20);
-
-  const padX = 76;
-  const maxW = w - padX * 2;
-  const hasLinks = card.keys.length > 0;
-
-  let fontSize = 37;
-  let lines: string[] = [];
-  while (fontSize >= 28) {
-    ctx.font = `400 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-    lines = measureWrappedLines(ctx, card.project.description, maxW);
-    if (lines.length <= 4) break;
-    fontSize -= 2;
-  }
-
-  const lineH = Math.round(fontSize * 1.52);
-  const blockH = lines.length * lineH;
-  const bandTop = hasLinks ? 228 : 244;
-  const bandBottom = hasLinks ? 536 : 644;
-  const startY = Math.round(bandTop + Math.max(0, (bandBottom - bandTop - blockH) * 0.42));
-
-  ctx.fillStyle = '#D8D8D8';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'top';
-  const count = Math.min(4, lines.length);
-  for (let i = 0; i < count; i++) {
-    ctx.fillText(lines[i] ?? '', padX, startY + i * lineH);
-  }
-
-  if (hasLinks) {
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.085)';
-    ctx.fillRect(padX, 558, maxW, 1.5);
-  }
-
-  card.screenTex.needsUpdate = true;
-}
-
-/**
- * Paints the 'layered' style raised Name Tab plate.
- */
-function paintLayeredTab(card: CardRuntime, force = false): void {
-  if (!card.tabCanvas || !card.tabTex) return;
-  const isTabHighlight = card.tabHovered || card.tabFocused;
-  const isFocused = card.tabFocused || card.trayFocused;
-  const nextKey = `${card.location}|${isTabHighlight ? 1 : 0}|${isFocused ? 1 : 0}`;
-  if (!force && card.tabDrawKey === nextKey) return;
-  card.tabDrawKey = nextKey;
-
-  const canvas = card.tabCanvas;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-  const bg = ctx.createLinearGradient(0, 0, 0, h);
-  bg.addColorStop(0, isTabHighlight ? '#262928' : '#1d1f1e');
-  bg.addColorStop(1, isTabHighlight ? '#191b1a' : '#141515');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.fillStyle = isFocused || isTabHighlight ? '#3DFF8A' : 'rgba(242, 242, 242, 0.34)';
-  ctx.fillRect(0, 0, w, 4);
-
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.fillRect(0, h - 2, w, 2);
-
-  const barW = isTabHighlight ? 14 : 7;
-  ctx.fillStyle = '#3DFF8A';
-  ctx.fillRect(30, Math.round(h * 0.28), barW, Math.round(h * 0.44));
-
-  const titleUpper = card.project.title.toUpperCase();
-  const titleX = 30 + barW + 22;
-  const maxTitleW = w - titleX - 36;
-  let fontSize = 46;
-  let tracking = 3.2;
-
-  const measureSpaced = (text: string, tr: number): number => {
-    let total = 0;
-    const chars = Array.from(text);
-    for (let i = 0; i < chars.length; i++) {
-      total += ctx.measureText(chars[i] ?? '').width + (i < chars.length - 1 ? tr : 0);
-    }
-    return total;
-  };
-
-  while (fontSize >= 30) {
-    ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
-    if (measureSpaced(titleUpper, tracking) <= maxTitleW) break;
-    fontSize -= 2;
-    tracking = Math.max(1.4, tracking - 0.25);
-  }
-
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = isTabHighlight ? '#7EFFB2' : '#3DFF8A';
-
-  let cursorX = titleX;
-  const midY = h * 0.52;
-  for (const ch of titleUpper) {
-    ctx.fillText(ch, cursorX, midY);
-    cursorX += ctx.measureText(ch).width + tracking;
-  }
-
-  card.tabTex.needsUpdate = true;
-}
-
-function paintKeyCapLabel(key: CardKeyRuntime, highlighted: boolean, force = false): void {
-  if (!force && key.lastHighlighted === highlighted) return;
-  key.lastHighlighted = highlighted;
-
-  const canvas = key.labelCanvas;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const w = canvas.width;
-  const h = canvas.height;
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-
-  const isLive = key.spec.kind === 'live';
-
-  if (isLive && highlighted) {
-    ctx.fillStyle = '#3DFF8A';
-  } else if (isLive) {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#16241c');
-    grad.addColorStop(1, '#101a14');
-    ctx.fillStyle = grad;
-  } else if (highlighted) {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#222a25');
-    grad.addColorStop(1, '#171d19');
-    ctx.fillStyle = grad;
-  } else {
-    const grad = ctx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, '#202020');
-    grad.addColorStop(1, '#151515');
-    ctx.fillStyle = grad;
-  }
-  ctx.fillRect(0, 0, w, h);
-
-  ctx.fillStyle = highlighted ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.08)';
-  ctx.fillRect(0, 0, w, 5);
-
-  ctx.font = '600 54px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = highlighted
-    ? isLive
-      ? '#050505'
-      : '#3DFF8A'
-    : isLive
-      ? '#3DFF8A'
-      : '#F2F2F2';
-  ctx.fillText(key.spec.label, w * 0.5, h * 0.53);
-
-  key.labelTex.needsUpdate = true;
+  card.buttons = buttons;
+  card.tex.needsUpdate = true;
+  drawCardBack(card, force);
 }
 
 export function mountProjects3DScene(
@@ -1059,17 +871,27 @@ export function mountProjects3DScene(
 ): Projects3DHandle | null {
   const cfg = CONFIG.cardDeck.scene3d;
   const copy = CONTENT.projectsSection;
-  const cardStyle: CardStyle = resolveCardStyle();
-  const isLayered = cardStyle === 'layered';
 
-  const canvas = document.createElement('canvas');
-  canvas.className = 'projects-3d-canvas';
-  canvas.setAttribute('aria-hidden', 'true');
+  // TWO stacked transparent canvases/renderers sharing ONE camera and identical studio lighting (S2.4)
+  const backCanvas = document.createElement('canvas');
+  backCanvas.className = 'projects-3d-canvas projects-3d-canvas--back';
+  backCanvas.setAttribute('aria-hidden', 'true');
 
-  let renderer: WebGLRenderer;
+  const frontCanvas = document.createElement('canvas');
+  frontCanvas.className = 'projects-3d-canvas projects-3d-canvas--front';
+  frontCanvas.setAttribute('aria-hidden', 'true');
+
+  let backRenderer: WebGLRenderer;
+  let frontRenderer: WebGLRenderer;
   try {
-    renderer = new WebGLRenderer({
-      canvas,
+    backRenderer = new WebGLRenderer({
+      canvas: backCanvas,
+      antialias: true,
+      alpha: true,
+      powerPreference: 'high-performance',
+    });
+    frontRenderer = new WebGLRenderer({
+      canvas: frontCanvas,
       antialias: true,
       alpha: true,
       powerPreference: 'high-performance',
@@ -1079,142 +901,81 @@ export function mountProjects3DScene(
     return null;
   }
 
-  renderer.setPixelRatio(Math.min(cfg.maxPixelRatio, window.devicePixelRatio || 1));
-  renderer.setClearColor(0x000000, 0);
-  renderer.outputColorSpace = SRGBColorSpace;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = PCFSoftShadowMap;
-  renderer.shadowMap.autoUpdate = false;
-  renderer.shadowMap.needsUpdate = true;
+  const deviceDpr = window.devicePixelRatio || 1;
+  backRenderer.setPixelRatio(Math.min(cfg.backCanvasMaxPixelRatio, deviceDpr));
+  backRenderer.setClearColor(0x000000, 0);
+  backRenderer.outputColorSpace = SRGBColorSpace;
+  backRenderer.shadowMap.enabled = false;
 
-  const maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  frontRenderer.setPixelRatio(Math.min(cfg.maxPixelRatio, deviceDpr));
+  frontRenderer.setClearColor(0x000000, 0);
+  frontRenderer.outputColorSpace = SRGBColorSpace;
+  frontRenderer.shadowMap.enabled = true;
+  frontRenderer.shadowMap.type = PCFSoftShadowMap;
+  frontRenderer.shadowMap.autoUpdate = false;
+  frontRenderer.shadowMap.needsUpdate = true;
 
-  const scene = new Scene();
+  const maxAnisotropy = Math.min(
+    8,
+    backRenderer.capabilities.getMaxAnisotropy(),
+    frontRenderer.capabilities.getMaxAnisotropy(),
+  );
+
+  // Shared camera
   const camera = new PerspectiveCamera(cfg.fovDeg, 16 / 9, 0.1, 60);
   camera.position.set(0, cfg.camHeightAboveBoxes, cfg.camPosZ);
   camera.lookAt(0, 0, 0);
 
-  // Exact baseline studio lighting (so boxes match baseline matte contrast pixel-for-pixel)
-  // Lights illuminate BOTH layer 0 (sharp) and layer 1 (blurred non-selected boxes).
-  const ambientLight = new AmbientLight(0xffffff, 0.48);
-  ambientLight.layers.enable(1);
-  scene.add(ambientLight);
+  // Back scene: non-selected boxes + matching studio lights
+  const backScene = new Scene();
+  backScene.add(new AmbientLight(0xffffff, 0.48));
+  const backKeyLight = new DirectionalLight(0xffffff, 0.96);
+  backKeyLight.position.set(4.2, 7.8, 6.8);
+  backScene.add(backKeyLight);
+  const backRimLight = new DirectionalLight(0xe4e8f0, 0.24);
+  backRimLight.position.set(-5.5, 3.6, -4.5);
+  backScene.add(backRimLight);
 
-  const keyLight = new DirectionalLight(0xffffff, 0.96);
-  keyLight.position.set(4.2, 7.8, 6.8);
-  keyLight.castShadow = true;
-  keyLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
-  keyLight.shadow.camera.left = -9;
-  keyLight.shadow.camera.right = 9;
-  keyLight.shadow.camera.top = 9;
-  keyLight.shadow.camera.bottom = -9;
-  keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 28;
-  keyLight.shadow.bias = -0.00045;
-  keyLight.shadow.normalBias = 0.025;
-  keyLight.layers.enable(1);
-  scene.add(keyLight);
+  // Front scene: selected box, its folders, reading card, matching studio lights (with shadow map), pointer light
+  const frontScene = new Scene();
+  frontScene.add(new AmbientLight(0xffffff, 0.48));
+  const frontKeyLight = new DirectionalLight(0xffffff, 0.96);
+  frontKeyLight.position.set(4.2, 7.8, 6.8);
+  frontKeyLight.castShadow = true;
+  frontKeyLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
+  frontKeyLight.shadow.camera.left = -7;
+  frontKeyLight.shadow.camera.right = 7;
+  frontKeyLight.shadow.camera.top = 7;
+  frontKeyLight.shadow.camera.bottom = -7;
+  frontKeyLight.shadow.camera.near = 1;
+  frontKeyLight.shadow.camera.far = 28;
+  frontKeyLight.shadow.bias = -0.00045;
+  frontKeyLight.shadow.normalBias = 0.025;
+  frontScene.add(frontKeyLight);
 
-  const rimLight = new DirectionalLight(0xe4e8f0, 0.24);
-  rimLight.position.set(-5.5, 3.6, -4.5);
-  rimLight.layers.enable(1);
-  scene.add(rimLight);
+  const frontRimLight = new DirectionalLight(0xe4e8f0, 0.24);
+  frontRimLight.position.set(-5.5, 3.6, -4.5);
+  frontScene.add(frontRimLight);
 
-  // Reading-card pointer light (layer 0 only so it never washes out blurred background boxes)
   const pointerLight = new PointLight(0xffffff, 0, 14);
-  scene.add(pointerLight);
+  frontScene.add(pointerLight);
 
-  // Shared disposable assets tracker
+  // Disposable resource tracker (guarantees clean disposal in destroy())
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(item: T): T => {
     disposables.push(item);
     return item;
   };
 
-  // ============================================================================
-  // SELECTIVE SEPARABLE 9-TAP GAUSSIAN BLUR PIPELINE (D4)
-  // Only active while a box is selected or transitioning (zero cost on shelf).
-  // ============================================================================
-  const makeRT = (w: number, h: number, depth: boolean): WebGLRenderTarget =>
-    new WebGLRenderTarget(Math.max(2, w), Math.max(2, h), {
-      minFilter: LinearFilter,
-      magFilter: LinearFilter,
-      format: RGBAFormat,
-      depthBuffer: depth,
-      stencilBuffer: false,
-    });
-
-  let blurRtW = 480;
-  let blurRtH = 270;
-  const rtBlurScene = track(makeRT(blurRtW, blurRtH, true));
-  const rtBlurH = track(makeRT(blurRtW, blurRtH, false));
-  const rtBlurV = track(makeRT(blurRtW, blurRtH, false));
-
-  const postCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const postQuadGeo = track(new PlaneGeometry(2, 2));
-
-  const blurHMat = track(
-    new ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: rtBlurScene.texture },
-        uStep: { value: new Vector2(1 / blurRtW, 0) },
-      },
-      vertexShader: BLUR_VERTEX_SHADER,
-      fragmentShader: BLUR_FRAGMENT_SHADER,
-      depthTest: false,
-      depthWrite: false,
-    }),
-  );
-  const blurVMat = track(
-    new ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: rtBlurH.texture },
-        uStep: { value: new Vector2(0, 1 / blurRtH) },
-      },
-      vertexShader: BLUR_VERTEX_SHADER,
-      fragmentShader: BLUR_FRAGMENT_SHADER,
-      depthTest: false,
-      depthWrite: false,
-    }),
-  );
-  const compositeMat = track(
-    new ShaderMaterial({
-      uniforms: {
-        tDiffuse: { value: rtBlurV.texture },
-      },
-      vertexShader: BLUR_VERTEX_SHADER,
-      fragmentShader: COMPOSITE_FRAGMENT_SHADER,
-      transparent: true,
-      premultipliedAlpha: true,
-      blending: CustomBlending,
-      blendEquation: AddEquation,
-      blendSrc: OneFactor,
-      blendDst: OneMinusSrcAlphaFactor,
-      depthTest: false,
-      depthWrite: false,
-    }),
-  );
-
-  const blurHScene = new Scene();
-  blurHScene.add(new Mesh(postQuadGeo, blurHMat));
-  const blurVScene = new Scene();
-  blurVScene.add(new Mesh(postQuadGeo, blurVMat));
-  const compositeScene = new Scene();
-  compositeScene.add(new Mesh(postQuadGeo, compositeMat));
-
-  // Shared box & tray textures (exact baseline)
+  // Shared box textures (exact approved look)
   const lidTex = track(createLidTexture(maxAnisotropy, false));
   const lidUnderTex = track(createLidTexture(maxAnisotropy, true));
   const leftTex = track(createSideWallTexture('#131313', '#0b0b0b', 0.44, false, maxAnisotropy));
   const rightTex = track(createSideWallTexture('#101010', '#070707', 0.46, false, maxAnisotropy));
   const backTex = track(createSideWallTexture('#0a0a0a', '#050505', 0.36, true, maxAnisotropy));
   const floorTex = track(createFloorDotTexture(maxAnisotropy));
-  const trayPlateTex = track(createTrayPlateTexture(maxAnisotropy));
-  const cardBackTex = track(createCardBackTexture(maxAnisotropy));
-  const sheenTex = track(createScreenSheenTexture());
-  const dropShadowTex = track(createSoftDropShadowTexture());
 
-  // Shared box geometries (exact baseline proportions: 209 : 126 : 148)
+  // Box dimensions (width & depth unchanged, height +15% to fit taller chip card cleanly)
   const BW = cfg.boxW;
   const BH = cfg.boxH;
   const BD = cfg.boxD;
@@ -1237,23 +998,14 @@ export function mountProjects3DScene(
     }),
   );
 
-  // ============================================================================
-  // SHARED CARD GEOMETRIES & MATERIALS (supports BOTH 'simple' and 'layered')
-  // ============================================================================
+  // Single beveled card slab (~0.08 thickness, visible metallic beveled edge, crisp face texture)
   const CW = cfg.cardW;
   const CH = cfg.cardH;
-  const ACTIVE_CARD_T = isLayered ? cfg.cardT : cfg.cardSimpleT;
-  const HALF_ACTIVE_T = ACTIVE_CARD_T * 0.5;
-  const ACTIVE_STACK_T = isLayered ? cfg.cardStackThickness : cfg.cardSimpleStackThickness;
-  const ACTIVE_FOLDER_PEEK = isLayered ? cfg.folderFrontPeekLayered : cfg.folderFrontPeekSimple;
-  const ACTIVE_FOLDER_STEP_Y = isLayered ? cfg.folderStepYLayered : cfg.folderStepYSimple;
-  const ACTIVE_FOLDER_STEP_Z = isLayered ? cfg.folderStepZLayered : cfg.folderStepZSimple;
-
-  // 'simple' beveled slab (~0.08 thickness, rounded bevel edge + crisp front/back faces)
-  const simpleSlabShape = createRoundedRectShape(CW - 0.024, CH - 0.024, 0.032);
-  const simpleSlabGeo = track(
-    new ExtrudeGeometry(simpleSlabShape, {
-      depth: cfg.cardSimpleT - 0.024,
+  const CT = cfg.cardT;
+  const cardSlabShape = createRoundedRectShape(CW - 0.024, CH - 0.024, 0.034);
+  const cardSlabGeo = track(
+    new ExtrudeGeometry(cardSlabShape, {
+      depth: CT - 0.024,
       bevelEnabled: true,
       bevelThickness: 0.012,
       bevelSize: 0.012,
@@ -1261,167 +1013,20 @@ export function mountProjects3DScene(
       curveSegments: 4,
     }),
   );
-  simpleSlabGeo.translate(0, 0, -(cfg.cardSimpleT - 0.024) * 0.5);
-  const simpleFaceGeo = track(new PlaneGeometry(CW - 0.028, CH - 0.028));
-  const simpleEdgeMat = track(
+  cardSlabGeo.translate(0, 0, -(CT - 0.024) * 0.5);
+  const cardFaceGeo = track(new PlaneGeometry(CW - 0.028, CH - 0.028));
+  const cardEdgeMat = track(
     new MeshStandardMaterial({
-      color: 0x2a2a2a,
-      roughness: 0.44,
-      metalness: 0.3,
+      color: 0x303233,
+      roughness: 0.36,
+      metalness: 0.42,
     }),
   );
 
-  // 'layered' 5-layer machined cartridge geometries
-  const HALF_CT = cfg.cardT * 0.5;
-  const SCREEN_RECESS_Z = HALF_CT - 0.019;
-  const SW = cfg.cardScreenW;
-  const SH = cfg.cardScreenH;
-
-  const bodyShape = createRoundedRectShape(CW - 0.04, CH - 0.04, 0.075);
-  const cardBodyGeo = track(
-    new ExtrudeGeometry(bodyShape, {
-      depth: 0.08,
-      bevelEnabled: true,
-      bevelThickness: 0.02,
-      bevelSize: 0.02,
-      bevelSegments: 3,
-      curveSegments: 6,
-    }),
-  );
-  cardBodyGeo.translate(0, 0, -0.05);
-
-  const bezelOuterShape = createRoundedRectShape(CW - 0.012, CH - 0.012, 0.08);
-  bezelOuterShape.holes.push(createRoundedRectHolePath(SW, SH, 0.042));
-  const cardBezelGeo = track(
-    new ExtrudeGeometry(bezelOuterShape, {
-      depth: 0.012,
-      bevelEnabled: true,
-      bevelThickness: 0.006,
-      bevelSize: 0.006,
-      bevelSegments: 2,
-      curveSegments: 6,
-    }),
-  );
-  cardBezelGeo.translate(0, 0, 0.052);
-
-  const cardEdgeLoopGeo = track(
-    createRoundedRectOutlineGeometry(CW - 0.01, CH - 0.01, 0.082, HALF_CT + 0.001, 6),
-  );
-  const notchShape = createRoundedRectShape(0.135, 0.02, 0.009);
-  const accentNotchGeo = track(
-    new ExtrudeGeometry(notchShape, {
-      depth: 0.01,
-      bevelEnabled: true,
-      bevelThickness: 0.003,
-      bevelSize: 0.003,
-      bevelSegments: 1,
-      curveSegments: 4,
-    }),
-  );
-  const cardBackGeo = track(new PlaneGeometry(CW - 0.14, CH - 0.14));
-
-  const screenShape = createRoundedRectShape(SW + 0.01, SH + 0.01, 0.042);
-  const cardScreenGeo = track(new ShapeGeometry(screenShape, 6));
-  normalizeShapeGeometryUVs(cardScreenGeo, SW + 0.01, SH + 0.01);
-  const cardSheenGeo = track(new PlaneGeometry(SW - 0.04, SH - 0.04));
-
-  const TAB_W = cfg.cardTabW;
-  const TAB_H = cfg.cardTabH;
-  const TAB_T = cfg.cardTabT;
-  const tabShape = createRoundedRectShape(TAB_W - 0.012, TAB_H - 0.012, 0.036);
-  const cardTabGeo = track(
-    new ExtrudeGeometry(tabShape, {
-      depth: TAB_T - 0.012,
-      bevelEnabled: true,
-      bevelThickness: 0.006,
-      bevelSize: 0.006,
-      bevelSegments: 2,
-      curveSegments: 5,
-    }),
-  );
-  cardTabGeo.translate(0, 0, -(TAB_T - 0.012) * 0.5);
-  const tabFaceGeo = track(new PlaneGeometry(TAB_W - 0.024, TAB_H - 0.024));
-  const tabOutlineGeo = track(
-    createRoundedRectOutlineGeometry(TAB_W - 0.006, TAB_H - 0.006, 0.038, TAB_T * 0.5 + 0.001, 5),
-  );
-  const tabShadowGeo = track(new PlaneGeometry(TAB_W + 0.08, TAB_H + 0.12));
-
-  const KEY_H = 0.165;
-  const KEY_THICK = cfg.cardKeyH;
-  const KEY_W_LIVE = 0.49;
-  const KEY_W_REPO = 0.59;
-
-  const makeKeyCapGeos = (kw: number) => {
-    const kShape = createRoundedRectShape(kw - 0.014, KEY_H - 0.014, 0.024);
-    const bodyGeo = track(
-      new ExtrudeGeometry(kShape, {
-        depth: KEY_THICK - 0.014,
-        bevelEnabled: true,
-        bevelThickness: 0.007,
-        bevelSize: 0.007,
-        bevelSegments: 2,
-        curveSegments: 4,
-      }),
-    );
-    bodyGeo.translate(0, 0, 0.007);
-    const faceGeo = track(new PlaneGeometry(kw - 0.028, KEY_H - 0.028));
-    const rimGeo = track(
-      createRoundedRectOutlineGeometry(kw - 0.01, KEY_H - 0.01, 0.026, KEY_THICK + 0.0008, 4),
-    );
-    const shadowGeo = track(new PlaneGeometry(kw + 0.07, KEY_H + 0.07));
-    return { bodyGeo, faceGeo, rimGeo, shadowGeo };
-  };
-  const liveKeyGeos = makeKeyCapGeos(KEY_W_LIVE);
-  const repoKeyGeos = makeKeyCapGeos(KEY_W_REPO);
-
-  const cardMetalMat = track(
-    new MeshStandardMaterial({ color: 0x1b1c1d, metalness: 0.36, roughness: 0.44 }),
-  );
-  const cardBezelMat = track(
-    new MeshStandardMaterial({ color: 0x161718, metalness: 0.38, roughness: 0.4 }),
-  );
-  const cardTabBodyMat = track(
-    new MeshStandardMaterial({ color: 0x1e201f, metalness: 0.42, roughness: 0.36 }),
-  );
-  const cardTabOutlineMat = track(
-    new LineBasicMaterial({ color: 0x6c7570, transparent: true, opacity: 0.65 }),
-  );
-  const accentNotchMat = track(
-    new MeshStandardMaterial({
-      color: 0x3dff8a,
-      emissive: 0x3dff8a,
-      emissiveIntensity: 0.95,
-      roughness: 0.3,
-      metalness: 0.15,
-    }),
-  );
-  const cardBackMat = track(
-    new MeshStandardMaterial({
-      map: cardBackTex,
-      emissive: 0xffffff,
-      emissiveMap: cardBackTex,
-      emissiveIntensity: 0.32,
-      roughness: 0.68,
-      metalness: 0.14,
-    }),
-  );
-  const sharedSheenMat = track(
-    new MeshBasicMaterial({
-      map: sheenTex,
-      transparent: true,
-      opacity: 0.18,
-      blending: AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
-  const sharedDropShadowMat = track(
-    new MeshBasicMaterial({
-      map: dropShadowTex,
-      transparent: true,
-      opacity: 0.56,
-      depthWrite: false,
-    }),
-  );
+  // Crisp texture resolution: 1024x752 base (2x of 512x376), raised to 1536x1128 on high-DPR screens
+  const cardTexScale = deviceDpr > 1.25 ? 3 : 2;
+  const cardTexW = cfg.cardLogicalW * cardTexScale;
+  const cardTexH = cfg.cardLogicalH * cardTexScale;
 
   const boxes: BoxRuntime[] = [];
   const allBoxHitMeshes: Mesh[] = [];
@@ -1441,7 +1046,24 @@ export function mountProjects3DScene(
       }),
     );
 
-  // Build category boxes + ONE persistent card object per project (in active cardStyle)
+  function computeSlotLocalPos(
+    rank: number,
+    slotCount: number,
+    risen: boolean,
+    hoverLift: number,
+    out: Vector3,
+  ): Vector3 {
+    const maxDepthSpan = Math.max(0.24, BD - 0.44);
+    const stepZ = slotCount <= 1 ? 0 : Math.min(cfg.folderStepZ, maxDepthSpan / (slotCount - 1));
+    const frontZ = BD * 0.5 - 0.24;
+    const slotZ = frontZ - rank * stepZ;
+    const slotY = risen
+      ? BH * 0.5 - CH * 0.5 + cfg.folderFrontPeek + rank * cfg.folderStepY + hoverLift
+      : -0.02;
+    return out.set(0, slotY, slotZ);
+  }
+
+  // Build category boxes + ONE persistent card object per project (created once, identity preserved)
   categories.forEach((groupData, boxIndex) => {
     const root = new Group();
     const wallMaterials: MeshStandardMaterial[] = [];
@@ -1453,7 +1075,7 @@ export function mountProjects3DScene(
 
     const frontCanvas = document.createElement('canvas');
     frontCanvas.width = 512;
-    frontCanvas.height = 310;
+    frontCanvas.height = Math.round(512 * (BH / BW));
     paintBoxFrontWall(frontCanvas, groupData.category.label, false, false);
     const frontTex = track(new CanvasTexture(frontCanvas));
     frontTex.colorSpace = SRGBColorSpace;
@@ -1516,340 +1138,91 @@ export function mountProjects3DScene(
     lidUnderMesh.userData.boxIndex = boxIndex;
     hinge.add(lidUnderMesh);
 
+    const totalInBox = groupData.projects.length;
     const cards: CardRuntime[] = groupData.projects.map((project, folderIndex) => {
       const cardRoot = new Group();
-      let runtime: CardRuntime;
 
-      if (!isLayered) {
-        // ---- SIMPLE STYLE: one beveled slab (~0.08 thick) + single high-res front face ----
-        const slabMesh = new Mesh(simpleSlabGeo, simpleEdgeMat);
-        slabMesh.castShadow = true;
-        slabMesh.receiveShadow = true;
-        cardRoot.add(slabMesh);
+      const slabMesh = new Mesh(cardSlabGeo, cardEdgeMat);
+      slabMesh.castShadow = true;
+      slabMesh.receiveShadow = true;
+      cardRoot.add(slabMesh);
 
-        const simpleCanvas = document.createElement('canvas');
-        simpleCanvas.width = cfg.cardSimpleTextureW;
-        simpleCanvas.height = cfg.cardSimpleTextureH;
-        const simpleTex = track(new CanvasTexture(simpleCanvas));
-        simpleTex.colorSpace = SRGBColorSpace;
-        simpleTex.anisotropy = maxAnisotropy;
+      const cardCanvas = document.createElement('canvas');
+      cardCanvas.width = cardTexW;
+      cardCanvas.height = cardTexH;
+      const cardTex = track(new CanvasTexture(cardCanvas));
+      cardTex.colorSpace = SRGBColorSpace;
+      cardTex.anisotropy = maxAnisotropy;
 
-        const simpleFrontMat = track(
-          new MeshStandardMaterial({
-            map: simpleTex,
-            emissive: 0xffffff,
-            emissiveMap: simpleTex,
-            emissiveIntensity: 0.52,
-            roughness: 0.48,
-            metalness: 0.08,
-          }),
-        );
+      const cardBackCanvas = document.createElement('canvas');
+      cardBackCanvas.width = cfg.cardLogicalW * 2;
+      cardBackCanvas.height = cfg.cardLogicalH * 2;
+      const cardBackTex = track(new CanvasTexture(cardBackCanvas));
+      cardBackTex.colorSpace = SRGBColorSpace;
+      cardBackTex.anisotropy = maxAnisotropy;
 
-        const simpleFaceMesh = new Mesh(simpleFaceGeo, simpleFrontMat);
-        simpleFaceMesh.position.set(0, 0, cfg.cardSimpleT * 0.5 + 0.0008);
-        simpleFaceMesh.receiveShadow = true;
-        cardRoot.add(simpleFaceMesh);
+      const cardFrontMat = track(
+        new MeshStandardMaterial({
+          map: cardTex,
+          emissive: 0xffffff,
+          emissiveMap: cardTex,
+          emissiveIntensity: 0.56,
+          roughness: 0.42,
+          metalness: 0.1,
+        }),
+      );
 
-        const simpleBackMesh = new Mesh(simpleFaceGeo, cardBackMat);
-        simpleBackMesh.rotation.y = Math.PI;
-        simpleBackMesh.position.set(0, 0, -cfg.cardSimpleT * 0.5 - 0.0008);
-        cardRoot.add(simpleBackMesh);
+      const cardBackMat = track(
+        new MeshStandardMaterial({
+          map: cardBackTex,
+          emissive: 0xffffff,
+          emissiveMap: cardBackTex,
+          emissiveIntensity: 0.52,
+          roughness: 0.5,
+          metalness: 0.12,
+        }),
+      );
 
-        const cardHitMeshes: Mesh[] = [simpleFaceMesh, slabMesh];
+      const faceMesh = new Mesh(cardFaceGeo, cardFrontMat);
+      faceMesh.position.set(0, 0, CT * 0.5 + 0.0008);
+      faceMesh.receiveShadow = true;
+      cardRoot.add(faceMesh);
 
-        runtime = {
-          project,
-          style: 'simple',
-          root: cardRoot,
-          hitMeshes: cardHitMeshes,
-          homeBoxIndex: boxIndex,
-          homeFolderIndex: folderIndex,
-          baseDimensions: { w: CW, h: CH, t: cfg.cardSimpleT },
-          simpleFaceMesh,
-          simpleCanvas,
-          simpleTex,
-          simpleButtons: [],
-          simpleDrawKey: '',
-          edgeLoopMat: null,
-          screenGroup: null,
-          sheenMesh: null,
-          tabGroup: null,
-          tabShadowMesh: null,
-          tabCanvas: null,
-          tabTex: null,
-          screenCanvas: null,
-          screenTex: null,
-          keys: [],
-          keyHitMeshes: [],
-          tabBaseY: 0,
-          tabBaseZ: 0,
-          tabDrawKey: '',
-          location: 'box',
-          busy: false,
-          hoveredBtn: -1,
-          focusedBtn: -1,
-          pressedBtn: -1,
-          tabHovered: false,
-          tabFocused: false,
-          trayFocused: false,
-          trayOffX: 0,
-          trayOffZ: 0,
-          trayYaw: 0,
-        };
+      const backMesh = new Mesh(cardFaceGeo, cardBackMat);
+      backMesh.rotation.y = Math.PI;
+      backMesh.position.set(0, 0, -CT * 0.5 - 0.0008);
+      backMesh.receiveShadow = true;
+      cardRoot.add(backMesh);
 
-        for (const hm of cardHitMeshes) {
-          hm.userData.runtime = runtime;
-        }
-        drawSimpleCardFace(runtime, true);
-      } else {
-        // ---- LAYERED STYLE: 5-layer machined 3D cartridge ----
-        const bodyMesh = new Mesh(cardBodyGeo, cardMetalMat);
-        bodyMesh.castShadow = true;
-        bodyMesh.receiveShadow = true;
-        cardRoot.add(bodyMesh);
+      const cardHitMeshes: Mesh[] = [faceMesh, backMesh, slabMesh];
 
-        const bezelMesh = new Mesh(cardBezelGeo, cardBezelMat);
-        bezelMesh.castShadow = true;
-        bezelMesh.receiveShadow = true;
-        cardRoot.add(bezelMesh);
+      const runtime: CardRuntime = {
+        project,
+        root: cardRoot,
+        faceMesh,
+        hitMeshes: cardHitMeshes,
+        homeBoxIndex: boxIndex,
+        homeFolderIndex: folderIndex,
+        baseDimensions: { w: CW, h: CH, t: CT },
+        canvas: cardCanvas,
+        tex: cardTex,
+        backCanvas: cardBackCanvas,
+        backTex: cardBackTex,
+        buttons: [],
+        drawKey: '',
+        backDrawKey: '',
+        location: 'box',
+        busy: false,
+        hoveredBtn: -1,
+        focusedBtn: -1,
+        tabHovered: false,
+        tabFocused: false,
+      };
 
-        const edgeLoopMat = track(
-          new LineBasicMaterial({
-            color: COLOR_EDGE_NEUTRAL.clone(),
-            transparent: true,
-            opacity: 0.44,
-          }),
-        );
-        cardRoot.add(new LineLoop(cardEdgeLoopGeo, edgeLoopMat));
-
-        const notchMesh = new Mesh(accentNotchGeo, accentNotchMat);
-        notchMesh.position.set(CW * 0.5 - 0.22, CH * 0.5 - 0.052, HALF_CT - 0.004);
-        cardRoot.add(notchMesh);
-
-        const backMesh = new Mesh(cardBackGeo, cardBackMat);
-        backMesh.rotation.y = Math.PI;
-        backMesh.position.set(0, 0, -HALF_CT - 0.0015);
-        cardRoot.add(backMesh);
-
-        const screenGroup = new Group();
-        screenGroup.position.set(0, 0, SCREEN_RECESS_Z);
-        cardRoot.add(screenGroup);
-
-        const screenCanvas = document.createElement('canvas');
-        screenCanvas.width = cfg.cardScreenTextureW;
-        screenCanvas.height = cfg.cardScreenTextureH;
-        const screenTex = track(new CanvasTexture(screenCanvas));
-        screenTex.colorSpace = SRGBColorSpace;
-        screenTex.anisotropy = maxAnisotropy;
-
-        const screenMat = track(
-          new MeshStandardMaterial({
-            map: screenTex,
-            emissive: 0xffffff,
-            emissiveMap: screenTex,
-            emissiveIntensity: 0.65,
-            roughness: 0.42,
-            metalness: 0.06,
-          }),
-        );
-
-        const screenMesh = new Mesh(cardScreenGeo, screenMat);
-        screenMesh.receiveShadow = true;
-        screenGroup.add(screenMesh);
-
-        const sheenMesh = new Mesh(cardSheenGeo, sharedSheenMat);
-        sheenMesh.position.set(0, 0, 0.0022);
-        sheenMesh.visible = false;
-        screenGroup.add(sheenMesh);
-
-        const tabBaseY = 0.365;
-        const tabBaseZ = SCREEN_RECESS_Z + cfg.cardTabZOffset;
-
-        const tabShadowMesh = new Mesh(tabShadowGeo, sharedDropShadowMat);
-        tabShadowMesh.position.set(0, tabBaseY - 0.032, SCREEN_RECESS_Z + 0.0015);
-        cardRoot.add(tabShadowMesh);
-
-        const tabGroup = new Group();
-        tabGroup.position.set(0, tabBaseY, tabBaseZ);
-        cardRoot.add(tabGroup);
-
-        const tabMesh = new Mesh(cardTabGeo, cardTabBodyMat);
-        tabMesh.castShadow = true;
-        tabMesh.receiveShadow = true;
-        tabGroup.add(tabMesh);
-
-        const tabCanvas = document.createElement('canvas');
-        tabCanvas.width = 1024;
-        tabCanvas.height = 144;
-        const tabTex = track(new CanvasTexture(tabCanvas));
-        tabTex.colorSpace = SRGBColorSpace;
-        tabTex.anisotropy = maxAnisotropy;
-
-        const tabFaceMat = track(
-          new MeshStandardMaterial({
-            map: tabTex,
-            emissive: 0xffffff,
-            emissiveMap: tabTex,
-            emissiveIntensity: 0.75,
-            roughness: 0.38,
-            metalness: 0.14,
-          }),
-        );
-        const tabFaceMesh = new Mesh(tabFaceGeo, tabFaceMat);
-        tabFaceMesh.position.set(0, 0, TAB_T * 0.5 + 0.0008);
-        tabGroup.add(tabFaceMesh);
-        tabGroup.add(new LineLoop(tabOutlineGeo, cardTabOutlineMat));
-
-        const keySpecs: CardKeySpec[] = [];
-        if (project.links.live) {
-          keySpecs.push({ kind: 'live', label: copy.desktopLiveLabel, url: project.links.live });
-        }
-        if (project.links.repo) {
-          keySpecs.push({ kind: 'repo', label: copy.desktopGithubLabel, url: project.links.repo });
-        }
-
-        const keys: CardKeyRuntime[] = [];
-        const keyHitMeshes: Mesh[] = [];
-        let keyCursorX = -SW * 0.5 + 0.105;
-        const keyBaseY = -0.345;
-        const keyBaseZ = SCREEN_RECESS_Z + 0.003;
-
-        keySpecs.forEach((spec, idx) => {
-          const isLive = spec.kind === 'live';
-          const kw = isLive ? KEY_W_LIVE : KEY_W_REPO;
-          const geos = isLive ? liveKeyGeos : repoKeyGeos;
-          const centerX = keyCursorX + kw * 0.5;
-          keyCursorX += kw + 0.085;
-
-          const keyGroup = new Group();
-          keyGroup.position.set(centerX, keyBaseY, keyBaseZ);
-          cardRoot.add(keyGroup);
-
-          const keyShadow = new Mesh(geos.shadowGeo, sharedDropShadowMat);
-          keyShadow.position.set(0, -0.014, -0.0012);
-          keyGroup.add(keyShadow);
-
-          const bodyMat = track(
-            new MeshStandardMaterial({
-              color: isLive ? 0x132018 : 0x1a1a1a,
-              emissive: 0x3dff8a,
-              emissiveIntensity: isLive ? 0.08 : 0,
-              metalness: 0.34,
-              roughness: 0.38,
-            }),
-          );
-          const keyCapMesh = new Mesh(geos.bodyGeo, bodyMat);
-          keyCapMesh.castShadow = true;
-          keyCapMesh.receiveShadow = true;
-          keyGroup.add(keyCapMesh);
-
-          const rimMat = track(
-            new LineBasicMaterial({
-              color: isLive ? COLOR_KEY_RIM_LIVE.clone() : COLOR_KEY_RIM_REPO.clone(),
-              transparent: true,
-              opacity: isLive ? 0.92 : 0.72,
-            }),
-          );
-          keyGroup.add(new LineLoop(geos.rimGeo, rimMat));
-
-          const labelCanvas = document.createElement('canvas');
-          labelCanvas.width = 512;
-          labelCanvas.height = 160;
-          const labelTex = track(new CanvasTexture(labelCanvas));
-          labelTex.colorSpace = SRGBColorSpace;
-          labelTex.anisotropy = maxAnisotropy;
-
-          const labelMat = track(
-            new MeshStandardMaterial({
-              map: labelTex,
-              emissive: 0xffffff,
-              emissiveMap: labelTex,
-              emissiveIntensity: 0.8,
-              roughness: 0.34,
-              metalness: 0.08,
-            }),
-          );
-          const labelMesh = new Mesh(geos.faceGeo, labelMat);
-          labelMesh.position.set(0, 0, KEY_THICK + 0.0012);
-          keyGroup.add(labelMesh);
-
-          const keyRuntime: CardKeyRuntime = {
-            index: idx,
-            spec,
-            group: keyGroup,
-            hitMesh: keyCapMesh,
-            bodyMat,
-            rimMat,
-            labelCanvas,
-            labelTex,
-            baseX: centerX,
-            baseY: keyBaseY,
-            baseZ: keyBaseZ,
-            hoverAmount: 0,
-            pressAmount: 0,
-            lastHighlighted: false,
-          };
-          paintKeyCapLabel(keyRuntime, false, true);
-          keys.push(keyRuntime);
-          keyHitMeshes.push(keyCapMesh, labelMesh);
-        });
-
-        const cardHitMeshes: Mesh[] = [bodyMesh, bezelMesh, screenMesh, tabMesh, tabFaceMesh];
-
-        runtime = {
-          project,
-          style: 'layered',
-          root: cardRoot,
-          hitMeshes: cardHitMeshes,
-          homeBoxIndex: boxIndex,
-          homeFolderIndex: folderIndex,
-          baseDimensions: { w: CW, h: CH, t: cfg.cardT },
-          simpleFaceMesh: null,
-          simpleCanvas: null,
-          simpleTex: null,
-          simpleButtons: [],
-          simpleDrawKey: '',
-          edgeLoopMat,
-          screenGroup,
-          sheenMesh,
-          tabGroup,
-          tabShadowMesh,
-          tabCanvas,
-          tabTex,
-          screenCanvas,
-          screenTex,
-          keys,
-          keyHitMeshes,
-          tabBaseY,
-          tabBaseZ,
-          tabDrawKey: '',
-          location: 'box',
-          busy: false,
-          hoveredBtn: -1,
-          focusedBtn: -1,
-          pressedBtn: -1,
-          tabHovered: false,
-          tabFocused: false,
-          trayFocused: false,
-          trayOffX: 0,
-          trayOffZ: 0,
-          trayYaw: 0,
-        };
-
-        for (const hm of cardHitMeshes) {
-          hm.userData.runtime = runtime;
-        }
-        for (const k of keys) {
-          k.hitMesh.userData.runtime = runtime;
-          k.hitMesh.userData.btnIndex = k.index;
-          for (const ch of k.group.children) {
-            ch.userData.runtime = runtime;
-            ch.userData.btnIndex = k.index;
-          }
-        }
-        paintLayeredScreen(runtime);
-        paintLayeredTab(runtime, true);
+      for (const hm of cardHitMeshes) {
+        hm.userData.runtime = runtime;
       }
+      drawCardFace(runtime, true);
 
       cardRoot.userData = {
         card: true,
@@ -1859,7 +1232,9 @@ export function mountProjects3DScene(
         runtime,
       };
 
-      cardRoot.position.set(0, -0.02, BD * 0.5 - 0.24 - folderIndex * ACTIVE_FOLDER_STEP_Z);
+      const initSlot = computeSlotLocalPos(folderIndex, totalInBox, false, 0, new Vector3());
+      cardRoot.position.copy(initSlot);
+      cardRoot.rotation.set(0, Math.PI, 0);
       cardRoot.visible = false;
       root.add(cardRoot);
 
@@ -1868,9 +1243,9 @@ export function mountProjects3DScene(
       return runtime;
     });
 
-    root.position.set(boxIndex * cfg.carouselSpacing, cfg.carouselBaseY, 0);
+    root.position.set(boxIndex * cfg.flowMinSpacingWorld, cfg.rowBaseY, 0);
     root.rotation.set(0.08, 0, 0);
-    scene.add(root);
+    backScene.add(root);
 
     boxes.push({
       index: boxIndex,
@@ -1885,91 +1260,26 @@ export function mountProjects3DScene(
       frontTex,
       cards,
       phase: boxIndex * 1.57 + 0.4,
+      inFrontScene: false,
       opacity: 1,
       lastAppliedOpacity: -1,
       lidTarget: 0,
       lidCurrent: 0,
-      resetLidOpen: false,
-      resetFastLid: false,
       openAtMs: 0,
       hovered: false,
       focused: false,
       frontStateKey: '0|0',
-      currentLayer: 0,
+      selectedTargetScale: cfg.centerScale * cfg.selectedZoomMultiplier,
+      returningToRow: false,
     });
   });
 
-  // Tray at low-right (scales with scene, never overlaps boxes or reading card)
-  const trayGroup = new Group();
-  trayGroup.position.set(3.5, -1.5, cfg.trayZ);
-  trayGroup.rotation.y = cfg.trayYawRad;
-
-  const trayTopMat = track(
-    new MeshStandardMaterial({
-      map: trayPlateTex,
-      emissive: 0xffffff,
-      emissiveMap: trayPlateTex,
-      emissiveIntensity: 0.55,
-      roughness: 0.62,
-      metalness: 0.18,
-      transparent: true,
-      opacity: 0,
-    }),
-  );
-  const traySideMat = track(
-    new MeshStandardMaterial({
-      color: 0x181818,
-      roughness: 0.65,
-      metalness: 0.2,
-      transparent: true,
-      opacity: 0,
-    }),
-  );
-  const trayEdgeMat = track(
-    new LineBasicMaterial({ color: 0x7a7a7a, transparent: true, opacity: 0 }),
-  );
-
-  const trayBaseGeo = track(new BoxGeometry(cfg.trayW, cfg.trayH, cfg.trayD));
-  const trayBaseMesh = new Mesh(trayBaseGeo, [
-    traySideMat,
-    traySideMat,
-    trayTopMat,
-    traySideMat,
-    traySideMat,
-    traySideMat,
-  ]);
-  trayBaseMesh.receiveShadow = true;
-  trayBaseMesh.castShadow = true;
-  trayBaseMesh.add(new LineSegments(track(new EdgesGeometry(trayBaseGeo)), trayEdgeMat));
-  trayGroup.add(trayBaseMesh);
-
-  const addLip = (w: number, d: number, x: number, z: number): void => {
-    const g = track(new BoxGeometry(w, cfg.trayLipH, d));
-    const m = new Mesh(g, traySideMat);
-    m.position.set(x, cfg.trayH * 0.5 + cfg.trayLipH * 0.5, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
-    m.add(new LineSegments(track(new EdgesGeometry(g)), trayEdgeMat));
-    trayGroup.add(m);
-  };
-  addLip(cfg.trayW, cfg.trayLipT, 0, cfg.trayD * 0.5 - cfg.trayLipT * 0.5);
-  addLip(cfg.trayW, cfg.trayLipT, 0, -cfg.trayD * 0.5 + cfg.trayLipT * 0.5);
-  addLip(cfg.trayLipT, cfg.trayD, cfg.trayW * 0.5 - cfg.trayLipT * 0.5, 0);
-  addLip(cfg.trayLipT, cfg.trayD, -cfg.trayW * 0.5 + cfg.trayLipT * 0.5, 0);
-  scene.add(trayGroup);
-
-  // Visible stage chrome buttons (← back, Reset, carousel ‹ › arrows, dot indicators)
+  // Visible controls: outlined mono "← back" (top-right of stage) + prev/next arrows at stage edges (NO dots, NO Reset)
   const backBtn = document.createElement('button');
   backBtn.type = 'button';
   backBtn.className = 'shelf-back-btn';
   backBtn.textContent = copy.backButtonLabel;
   backBtn.setAttribute('aria-label', copy.backButtonAriaLabel);
-
-  const resetBtn = document.createElement('button');
-  resetBtn.type = 'button';
-  resetBtn.className = 'shelf-reset-btn';
-  resetBtn.textContent = copy.resetButtonLabel;
-  resetBtn.setAttribute('aria-label', copy.resetButtonAriaLabel);
 
   const prevBtn = document.createElement('button');
   prevBtn.type = 'button';
@@ -1983,28 +1293,7 @@ export function mountProjects3DScene(
   nextBtn.setAttribute('aria-label', copy.nextBoxAriaLabel);
   nextBtn.textContent = '›';
 
-  const dotsWrap = document.createElement('div');
-  dotsWrap.className = 'carousel-dots';
-  dotsWrap.setAttribute('role', 'group');
-  dotsWrap.setAttribute('aria-label', copy.sceneControlsAriaLabel);
-
-  const dotBtns: HTMLButtonElement[] = boxes.map((b, i) => {
-    const d = document.createElement('button');
-    d.type = 'button';
-    d.className = 'carousel-dot';
-    d.setAttribute('aria-label', `${copy.goToCategoryAriaPrefix} ${b.groupData.category.label}`);
-    d.addEventListener('click', (ev) => {
-      ev.stopPropagation();
-      if (state === 'shelf' && revealProgress >= cfg.revealInteractiveThreshold) {
-        carouselTarget = i;
-        syncControlsAndA11y();
-      }
-    });
-    dotsWrap.appendChild(d);
-    return d;
-  });
-
-  // Visually hidden, focusable DOM control layer for full keyboard & screen-reader parity
+  // Visually hidden, focusable DOM control layer for full keyboard & screen-reader parity (S2.8)
   const a11yLayer = document.createElement('div');
   a11yLayer.className = 'projects-3d-a11y';
   a11yLayer.setAttribute('role', 'region');
@@ -2022,9 +1311,12 @@ export function mountProjects3DScene(
     btn.setAttribute('aria-expanded', 'false');
 
     btn.addEventListener('focus', () => {
-      if (state === 'shelf') carouselTarget = i;
+      isFocusInStage = true;
       b.focused = true;
       updateBoxFrontVisual(b);
+      if (state === 'shelf' && canFlow) {
+        centerBoxInRow(i);
+      }
     });
     btn.addEventListener('blur', () => {
       b.focused = false;
@@ -2033,10 +1325,8 @@ export function mountProjects3DScene(
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (revealProgress < cfg.revealInteractiveThreshold) return;
-      if (state === 'shelf') {
-        carouselTarget = i;
-        requestSelectBox(i);
-      }
+      lastOpenerEl = btn;
+      requestSelectBox(i);
     });
     a11yLayer.appendChild(btn);
     return btn;
@@ -2051,17 +1341,17 @@ export function mountProjects3DScene(
     btn.setAttribute('aria-label', `${copy.openProjectAriaPrefix} ${card.project.title}`);
     btn.addEventListener('focus', () => {
       card.tabFocused = true;
-      syncCardFocusVisual(card);
+      drawCardFace(card);
     });
     btn.addEventListener('blur', () => {
       card.tabFocused = false;
-      syncCardFocusVisual(card);
+      drawCardFace(card);
     });
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       if (revealProgress < cfg.revealInteractiveThreshold) return;
       lastOpenerEl = btn;
-      requestOpenCard(card, false);
+      requestOpenCard(card);
     });
     a11yLayer.appendChild(btn);
     projectA11yBtns.set(card.project.id, btn);
@@ -2071,79 +1361,88 @@ export function mountProjects3DScene(
   readingLinksWrap.className = 'projects-3d-a11y__links';
   a11yLayer.appendChild(readingLinksWrap);
 
-  const trayA11yWrap = document.createElement('div');
-  trayA11yWrap.className = 'projects-3d-a11y__tray';
-  a11yLayer.appendChild(trayA11yWrap);
+  stageEl.append(backCanvas, frontCanvas, backBtn, prevBtn, nextBtn, a11yLayer);
 
-  stageEl.append(canvas, backBtn, resetBtn, prevBtn, nextBtn, dotsWrap, a11yLayer);
-  stageEl.dataset.cardStyle = cardStyle;
-
-  // Explicit 8-state machine & runtime state (start on index 0 = API per D1)
+  // Explicit 7-state machine & single-slot queue (keeps ONLY the last request)
   let state: SceneState = 'shelf';
   let selectedIndex: number | null = null;
-  let blurFocusBoxIndex: number | null = null;
-  let blurAmount = 0;
   let readingCard: CardRuntime | null = null;
-  let trayCards: CardRuntime[] = [];
+  let gapClosedCard: CardRuntime | null = null;
+  let boxYieldForReading = false;
   let queuedAction: QueuedAction = null;
   let lastOpenerEl: HTMLElement | null = null;
 
-  let carouselTarget = 0;
-  let carouselPos = 0;
-  let carouselVel = 0;
+  // Flowing row runtime state
+  const canFlow = boxes.length >= cfg.flowMinCategories;
+  let loopLength = Math.max(boxes.length * cfg.flowMinSpacingWorld, 12);
+  let rowSpacing = boxes.length > 0 ? loopLength / boxes.length : cfg.flowMinSpacingWorld;
+  let visibleWidthAtBoxDepth = 14;
+  let flowOffset = 0;
+  let flowFactor = 1;
+  let dragInertiaVel = 0;
+  let nudgeRemaining = 0;
+  let hoveredBoxIndex = -1;
+  let isTouchingStage = false;
+  let isFocusInStage = false;
+  let flowResumeAtMs = 0;
+
   let revealProgress = 1;
   let isNearViewport = true;
   let wasSectionVisibleEnough = false;
   let isTabHidden = document.hidden;
   let isDestroyed = false;
-  let fidelityInspectMode = false;
+  let frontCanvasWasCleared = false;
+  let backCanvasDirty = true;
   let canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-  // Dynamic responsive layout metrics (recomputed on resize)
-  let dynamicCarouselSpacing: number = cfg.carouselSpacing;
-  let dynamicCarouselBaseY: number = cfg.carouselBaseY;
+  // Dynamic responsive layout metrics
+  let dynamicRowBaseY: number = cfg.rowBaseY;
   let dynamicReadScale = 1.35;
-  let dynamicTrayGroupScale = 0.92;
+  let selectedReadingBoxX = 0;
+  let selectedReadingBoxRotY = 0;
   let stageWidthPx = 1280;
-  let stageHeightPx = 720;
 
   let stateTimerId: number | null = null;
-  const resetTimers: number[] = [];
   const activeFlights: ActiveFlight[] = [];
 
-  // Reusable scratch math objects & arrays (ZERO per-frame heap allocations in tickScene)
+  // Reusable scratch objects (ZERO per-frame heap allocations in tickScene)
   const raycaster = new Raycaster();
   const pointerNdc = new Vector2();
   const ptrNorm = { x: 0, y: 0 };
   const tilt = { x: 0, y: 0 };
-  let lastPointerMoveAtMs = -10000;
-  let readingMotionFactor = 0;
+  let isPointerInsideCanvas = false;
+  let isMouseInsideCanvas = false;
 
   const readPos = new Vector3(0, 0.2, 5.5);
   const readQuat = new Quaternion();
-  const identityQuat = new Quaternion();
+  const readRestQuat = new Quaternion();
+  const slotRestQuat = new Quaternion().setFromAxisAngle(Y_AXIS, Math.PI);
   const tmpVec = new Vector3();
   const tmpVec2 = new Vector3();
+  const tmpSlotPos = new Vector3();
+  const tmpClearPos = new Vector3();
+  const tmpVelOut = new Vector3();
+  const tmpDipVec = new Vector3();
   const tmpQuat = new Quaternion();
   const tmpQuat2 = new Quaternion();
+  const tmpFlipQuat = new Quaternion();
+  const tmpTargetQuat = new Quaternion();
   const tmpEuler = new Euler();
   const dummyObj = new Object3D();
   const camDir = new Vector3();
-  const scratchInBoxCards: CardRuntime[] = [];
   const scratchHitList: Object3D[] = [];
-  let trayOpacity = 0;
+  const scratchIntersections: Intersection[] = [];
   let elapsedSec = 0;
   let lastHint = '';
-  let traySpreadCount = 0;
 
   let downState: {
     x: number;
     lx: number;
     lastMs: number;
     pointerId: number;
-    pressedKeyIdx: number;
+    pointerType: string;
   } | null = null;
-  let isDraggingCarousel = false;
+  let isDraggingRow = false;
 
   function clearStateTimer(): void {
     if (stateTimerId !== null) {
@@ -2152,45 +1451,44 @@ export function mountProjects3DScene(
     }
   }
 
-  function clearResetTimers(): void {
-    while (resetTimers.length > 0) {
-      const id = resetTimers.pop();
-      if (id !== undefined) window.clearTimeout(id);
-    }
+  function wrapFlowOffset(val: number): number {
+    if (!canFlow || loopLength <= 0) return 0;
+    return ((val % loopLength) + loopLength) % loopLength;
   }
 
-  function syncCardFocusVisual(card: CardRuntime): void {
-    if (card.style === 'simple') {
-      drawSimpleCardFace(card);
-      return;
+  function getBoxWrappedX(boxIndex: number): number {
+    if (!canFlow) {
+      return (boxIndex - (boxes.length - 1) * 0.5) * rowSpacing;
     }
-    const isFocused = card.tabFocused || card.trayFocused;
-    if (card.edgeLoopMat) {
-      card.edgeLoopMat.color.copy(isFocused ? COLOR_EDGE_FOCUS : COLOR_EDGE_NEUTRAL);
-      card.edgeLoopMat.opacity = isFocused ? 0.92 : 0.44;
-    }
-    paintLayeredTab(card);
+    const raw = (((boxIndex * rowSpacing + flowOffset) % loopLength) + loopLength) % loopLength;
+    return raw >= loopLength * 0.5 ? raw - loopLength : raw;
   }
 
-  function resetCardSublayers(card: CardRuntime): void {
-    if (card.style === 'simple') {
-      drawSimpleCardFace(card, true);
-      return;
-    }
-    card.screenGroup?.position.set(0, 0, SCREEN_RECESS_Z);
-    card.tabGroup?.position.set(0, card.tabBaseY, card.tabBaseZ);
-    card.tabShadowMesh?.position.set(0, card.tabBaseY - 0.032, SCREEN_RECESS_Z + 0.0015);
-    if (card.sheenMesh) card.sheenMesh.visible = false;
-    for (let i = 0; i < card.keys.length; i++) {
-      const k = card.keys[i]!;
-      k.hoverAmount = 0;
-      k.pressAmount = 0;
-      k.group.position.set(k.baseX, k.baseY, k.baseZ);
-      k.bodyMat.emissiveIntensity = k.spec.kind === 'live' ? 0.08 : 0;
-      k.rimMat.color.copy(k.spec.kind === 'live' ? COLOR_KEY_RIM_LIVE : COLOR_KEY_RIM_REPO);
-      k.rimMat.opacity = k.spec.kind === 'live' ? 0.92 : 0.72;
-      paintKeyCapLabel(k, false);
-    }
+  function centerBoxInRow(boxIndex: number): void {
+    if (!canFlow) return;
+    const x = getBoxWrappedX(boxIndex);
+    nudgeRemaining = -x;
+  }
+
+  function moveBoxToFrontScene(box: BoxRuntime): void {
+    if (box.inFrontScene) return;
+    box.root.updateMatrixWorld(true);
+    frontScene.attach(box.root);
+    box.inFrontScene = true;
+    frontCanvasWasCleared = false;
+    backCanvasDirty = true;
+  }
+
+  function moveBoxToBackScene(box: BoxRuntime): void {
+    if (!box.inFrontScene) return;
+    box.root.updateMatrixWorld(true);
+    backScene.attach(box.root);
+    box.inFrontScene = false;
+    backCanvasDirty = true;
+  }
+
+  function setBackCanvasBlurred(blurred: boolean): void {
+    backCanvas.classList.toggle('projects-3d-canvas--blurred', blurred);
   }
 
   function updateBoxFrontVisual(box: BoxRuntime): void {
@@ -2203,31 +1501,12 @@ export function mountProjects3DScene(
     box.focusOutline.visible = box.focused;
   }
 
-  function syncBoxLayersForBlur(useBlur: boolean): void {
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i]!;
-      const wantLayer: 0 | 1 = useBlur && blurFocusBoxIndex !== null && b.index !== blurFocusBoxIndex ? 1 : 0;
-      if (b.currentLayer !== wantLayer) {
-        b.currentLayer = wantLayer;
-        setLayerRecursive(b.root, wantLayer);
-      }
-    }
-  }
-
-  function getCardLinkSpecs(card: CardRuntime): Array<{ label: string; url: string; kind: 'live' | 'repo' }> {
-    if (card.style === 'simple') {
-      return card.simpleButtons.map((b) => ({ label: b.label, url: b.url, kind: b.kind }));
-    }
-    return card.keys.map((k) => ({ label: k.spec.label, url: k.spec.url, kind: k.spec.kind }));
-  }
-
   function syncReadingLinksA11y(): void {
     readingLinksWrap.replaceChildren();
     if (!readingCard || state !== 'reading') return;
     const card = readingCard;
-    const links = getCardLinkSpecs(card);
 
-    links.forEach((btnSpec, idx) => {
+    card.buttons.forEach((btnSpec, idx) => {
       const a = document.createElement('a');
       a.className = 'sr-only projects-3d-a11y__link';
       a.href = btnSpec.url;
@@ -2236,92 +1515,38 @@ export function mountProjects3DScene(
       a.textContent = `${card.project.title} — ${btnSpec.label}`;
       a.addEventListener('focus', () => {
         card.focusedBtn = idx;
-        if (card.style === 'simple') drawSimpleCardFace(card);
+        drawCardFace(card);
       });
       a.addEventListener('blur', () => {
         if (card.focusedBtn === idx) {
           card.focusedBtn = -1;
-          if (card.style === 'simple') drawSimpleCardFace(card);
+          drawCardFace(card);
         }
       });
       readingLinksWrap.appendChild(a);
     });
   }
 
-  function syncTrayA11y(): void {
-    trayA11yWrap.replaceChildren();
-    const canInteract = state !== 'resetting' && revealProgress >= cfg.revealInteractiveThreshold;
-    for (let i = trayCards.length - 1; i >= 0; i--) {
-      const card = trayCards[i];
-      if (!card) continue;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'sr-only projects-3d-a11y__btn';
-      btn.dataset.trayProjectId = card.project.id;
-      btn.setAttribute('aria-label', `${copy.reopenTrayAriaPrefix} ${card.project.title}`);
-      btn.disabled = !canInteract;
-      btn.tabIndex = canInteract ? 0 : -1;
-      btn.addEventListener('focus', () => {
-        card.trayFocused = true;
-        syncCardFocusVisual(card);
-      });
-      btn.addEventListener('blur', () => {
-        card.trayFocused = false;
-        syncCardFocusVisual(card);
-      });
-      btn.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        lastOpenerEl = btn;
-        requestOpenCard(card, true);
-      });
-      trayA11yWrap.appendChild(btn);
-    }
-  }
-
   function syncControlsAndA11y(): void {
     const interactive = revealProgress >= cfg.revealInteractiveThreshold;
-    const hasSingleCategory = boxes.length <= 1;
-    const showCarouselNav =
-      !hasSingleCategory && (state === 'shelf' || state === 'deselecting') && selectedIndex === null;
-    const showBack =
-      state !== 'shelf' &&
-      state !== 'resetting' &&
-      (selectedIndex !== null || readingCard !== null);
-    const showReset =
-      state !== 'resetting' &&
-      (trayCards.length > 0 || selectedIndex !== null || readingCard !== null);
+    const showArrows = canFlow && (state === 'shelf' || state === 'deselecting') && selectedIndex === null;
+    const showBack = state !== 'shelf' && (selectedIndex !== null || readingCard !== null);
 
     backBtn.classList.toggle('shelf-back-btn--visible', showBack);
     backBtn.disabled = !showBack;
     backBtn.tabIndex = showBack ? 0 : -1;
     backBtn.setAttribute('aria-hidden', showBack ? 'false' : 'true');
 
-    resetBtn.classList.toggle('shelf-reset-btn--visible', showReset);
-    resetBtn.disabled = !showReset;
-    resetBtn.tabIndex = showReset ? 0 : -1;
-    resetBtn.setAttribute('aria-hidden', showReset ? 'false' : 'true');
-
-    prevBtn.classList.toggle('carousel-arrow--hidden', !showCarouselNav);
-    nextBtn.classList.toggle('carousel-arrow--hidden', !showCarouselNav);
-    dotsWrap.classList.toggle('carousel-dots--hidden', !showCarouselNav);
-
-    const activeIdx = clamp(Math.round(carouselTarget), 0, Math.max(0, boxes.length - 1));
-    prevBtn.disabled = !showCarouselNav || !interactive || activeIdx <= 0;
-    nextBtn.disabled = !showCarouselNav || !interactive || activeIdx >= boxes.length - 1;
-    prevBtn.tabIndex = showCarouselNav ? 0 : -1;
-    nextBtn.tabIndex = showCarouselNav ? 0 : -1;
-
-    dotBtns.forEach((d, i) => {
-      const on = i === activeIdx;
-      d.classList.toggle('carousel-dot--active', on);
-      d.setAttribute('aria-pressed', on ? 'true' : 'false');
-      d.disabled = !showCarouselNav || !interactive;
-      d.tabIndex = showCarouselNav ? 0 : -1;
-    });
+    prevBtn.classList.toggle('carousel-arrow--hidden', !showArrows);
+    nextBtn.classList.toggle('carousel-arrow--hidden', !showArrows);
+    prevBtn.disabled = !showArrows || !interactive;
+    nextBtn.disabled = !showArrows || !interactive;
+    prevBtn.tabIndex = showArrows ? 0 : -1;
+    nextBtn.tabIndex = showArrows ? 0 : -1;
 
     boxA11yBtns.forEach((btn, i) => {
-      const isSelected = selectedIndex === i && state !== 'shelf' && state !== 'resetting';
-      const canOpen = state === 'shelf' && interactive;
+      const isSelected = selectedIndex === i && state !== 'shelf';
+      const canOpen = (state === 'shelf' || state === 'selected') && interactive;
       btn.setAttribute('aria-expanded', isSelected ? 'true' : 'false');
       btn.disabled = !canOpen;
       btn.tabIndex = canOpen ? 0 : -1;
@@ -2332,11 +1557,10 @@ export function mountProjects3DScene(
       if (!btn) continue;
       const inSelectedBox =
         selectedIndex === card.homeBoxIndex &&
-        card.location === 'box' &&
-        (state === 'selected' || state === 'reading' || state === 'opening' || state === 'throwing');
+        (state === 'selected' || state === 'reading' || state === 'opening' || state === 'returning');
       const isActiveReading = readingCard === card;
-      btn.disabled = !inSelectedBox;
-      btn.tabIndex = inSelectedBox ? 0 : -1;
+      btn.disabled = !inSelectedBox || (card.location !== 'box' && !isActiveReading);
+      btn.tabIndex = !btn.disabled ? 0 : -1;
       if (isActiveReading) {
         btn.setAttribute('aria-current', 'true');
       } else {
@@ -2345,15 +1569,12 @@ export function mountProjects3DScene(
     }
 
     syncReadingLinksA11y();
-    syncTrayA11y();
 
     let hintText: string;
     if (state === 'opening' || state === 'reading') {
       hintText = copy.cardOpenHint;
     } else if (selectedIndex !== null && state !== 'shelf' && state !== 'deselecting') {
       hintText = copy.selectedHint;
-    } else if (trayCards.length > 0) {
-      hintText = `${copy.shelfHint}. ${copy.shelfHintTraySuffix}`;
     } else {
       hintText = copy.shelfHint;
     }
@@ -2363,10 +1584,8 @@ export function mountProjects3DScene(
     }
 
     stageEl.dataset.sceneState = state;
-    stageEl.dataset.centeredBox = String(activeIdx);
     stageEl.dataset.selectedBox = selectedIndex === null ? '' : String(selectedIndex);
     stageEl.dataset.readingId = readingCard?.project.id ?? '';
-    stageEl.dataset.trayIds = trayCards.map((c) => c.project.id).join(',');
   }
 
   function unprojectToZPlane(ndcX: number, ndcY: number, planeZ: number, out: Vector3): Vector3 {
@@ -2383,19 +1602,9 @@ export function mountProjects3DScene(
     if (w <= 0 || h <= 0) return;
 
     stageWidthPx = w;
-    stageHeightPx = h;
-    renderer.setSize(w, h, false);
-
-    // Resize selective blur half-res render targets cleanly
-    const nextRtW = Math.max(2, Math.round(w * cfg.unselectedBlurTargetScale));
-    const nextRtH = Math.max(2, Math.round(h * cfg.unselectedBlurTargetScale));
-    if (nextRtW !== blurRtW || nextRtH !== blurRtH) {
-      blurRtW = nextRtW;
-      blurRtH = nextRtH;
-      rtBlurScene.setSize(blurRtW, blurRtH);
-      rtBlurH.setSize(blurRtW, blurRtH);
-      rtBlurV.setSize(blurRtW, blurRtH);
-    }
+    backRenderer.setSize(w, h, false);
+    frontRenderer.setSize(w, h, false);
+    backCanvasDirty = true;
 
     const aspect = w / h;
     camera.aspect = aspect;
@@ -2405,25 +1614,24 @@ export function mountProjects3DScene(
     const halfFovRad = (cfg.fovDeg * Math.PI) / 360;
     const tanHalfFov = Math.tan(halfFovRad);
 
-    // 1. Vertical framing: preserve exact baseline downward viewing angle (~15deg onto box lids)
-    //    while centering the row in the free band between heading/hint and dots.
+    // Vertically center the row in the free band below heading/hint and above "More on GitHub →"
     const headerEl = stageEl.parentElement?.querySelector<HTMLElement>('.projects__header--3d');
     const stageRect = stageEl.getBoundingClientRect();
-    let freeTopPx = 86;
+    let freeTopPx = 92;
     if (headerEl && stageRect.height > 0) {
       const hr = headerEl.getBoundingClientRect();
       if (hr.height > 0) {
-        freeTopPx = clamp(hr.bottom - stageRect.top + 12, 68, h * 0.24);
+        freeTopPx = clamp(hr.bottom - stageRect.top + 16, 72, h * 0.28);
       }
     }
-    const freeBottomPx = Math.max(freeTopPx + 220, h - 114);
-    const freeCenterPx = (freeTopPx + freeBottomPx) * 0.5;
+    const freeBottomPx = Math.max(freeTopPx + 240, h - 76);
+    const freeCenterPx = (freeTopPx + freeBottomPx) * 0.52;
     const targetBoxNdcY = 1 - (2 * freeCenterPx) / h;
 
-    // Rigidly translate camera & lookAt together so boxes sit at y = 0 with baseline lid pitch
-    dynamicCarouselBaseY = cfg.carouselBaseY;
-    const halfVisH = Math.hypot(camZ, cfg.camHeightAboveBoxes) * tanHalfFov;
-    const lookY = -targetBoxNdcY * halfVisH;
+    dynamicRowBaseY = cfg.rowBaseY;
+    const distToRow = Math.hypot(camZ, cfg.camHeightAboveBoxes);
+    const halfVisH = distToRow * tanHalfFov;
+    const lookY = dynamicRowBaseY - targetBoxNdcY * halfVisH;
     const camY = lookY + cfg.camHeightAboveBoxes * (0.92 + 0.08 * narrowFactor);
 
     camera.position.set(0, camY, camZ);
@@ -2431,8 +1639,24 @@ export function mountProjects3DScene(
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
 
-    // Align prev/next arrows vertically with the projected box visual center
-    const visualCenterY = tmpVec.set(0, dynamicCarouselBaseY + 0.08, 0).project(camera).y;
+    // Visible world width at box depth (z = 0) and seamless loop length L = max(N*2.75, visibleWidth*1.1)
+    const camToBoxDist = camera.position.distanceTo(tmpVec.set(0, dynamicRowBaseY, 0));
+    visibleWidthAtBoxDepth = 2 * camToBoxDist * tanHalfFov * aspect;
+    if (canFlow) {
+      loopLength = Math.max(
+        boxes.length * cfg.flowMinSpacingWorld,
+        visibleWidthAtBoxDepth * cfg.flowLoopVisibleMultiplier,
+      );
+      rowSpacing = loopLength / boxes.length;
+      flowOffset = wrapFlowOffset(flowOffset);
+    } else {
+      rowSpacing = cfg.flowMinSpacingWorld;
+      loopLength = boxes.length * rowSpacing;
+      flowOffset = 0;
+    }
+
+    // Align prev/next edge arrows vertically with the projected box visual center
+    const visualCenterY = tmpVec.set(0, dynamicRowBaseY + 0.06, 0).project(camera).y;
     const arrowTopPx = clamp(
       Math.round((-visualCenterY * 0.5 + 0.5) * h),
       freeTopPx + 44,
@@ -2441,59 +1665,62 @@ export function mountProjects3DScene(
     prevBtn.style.top = `${arrowTopPx}px`;
     nextBtn.style.top = `${arrowTopPx}px`;
 
-    // 2. Cohesive prototype carousel spacing (gentle aspect scaling, keeps tight carousel rhythm)
-    dynamicCarouselSpacing = clamp(
-      cfg.carouselSpacing * Math.pow(Math.max(1, aspect) / 1.85, 0.35),
-      cfg.carouselSpacingMin,
-      cfg.carouselSpacingMax,
-    );
-
-    // 3. Reading card position & exact responsive reading scale (~30-34% viewport width, max ~560px)
+    // Reading card pose: positioned cleanly beside the open box on desktop/laptop so remaining folders stay clickable
     camera.getWorldDirection(camDir);
     const readDist = cfg.readDistanceFromCam * narrowFactor;
     readPos.copy(camera.position).addScaledVector(camDir, readDist);
 
-    const readBandCenterPx = (freeTopPx + (h - 76)) * 0.5;
+    const readBandCenterPx = (freeTopPx + (h - 68)) * 0.5;
     const readTargetNdcY = 1 - (2 * readBandCenterPx) / h;
     const readVisH = 2 * readDist * tanHalfFov;
     const readVisW = readVisH * aspect;
-    const readPlaneCenter = unprojectToZPlane(0, readTargetNdcY, readPos.z, tmpVec);
-    readPos.y = readPlaneCenter.y;
+
+    let targetCardPxW = clamp(w * cfg.readTargetWidthRatio, cfg.readMinWidthPx, cfg.readMaxWidthPx);
+    const canSideBySide = aspect >= 1.15 && w >= 900;
+
+    if (canSideBySide) {
+      const boxDist = Math.hypot(
+        camera.position.z - cfg.selectedReadingZ,
+        camera.position.y - (dynamicRowBaseY + cfg.selectedReadingYOffset),
+      );
+      const boxVisW = 2 * boxDist * tanHalfFov * aspect;
+      const boxWorldW = BW * cfg.centerScale * cfg.selectedZoomMultiplier * 0.96;
+      const boxPxW = (boxWorldW / Math.max(0.1, boxVisW)) * w;
+      const gapPx = clamp(w * 0.045, 36, 76);
+      const maxCardForSide = Math.max(320, w * 0.88 - boxPxW - gapPx);
+      targetCardPxW = Math.min(targetCardPxW, maxCardForSide);
+
+      const totalPx = boxPxW + gapPx + targetCardPxW;
+      const leftEdgePx = (w - totalPx) * 0.5;
+      const boxCenterPx = leftEdgePx + boxPxW * 0.5;
+      const cardCenterPx = leftEdgePx + boxPxW + gapPx + targetCardPxW * 0.5;
+      const boxNdcX = (boxCenterPx / w) * 2 - 1;
+      const cardNdcX = (cardCenterPx / w) * 2 - 1;
+
+      selectedReadingBoxX = unprojectToZPlane(boxNdcX, 0, cfg.selectedReadingZ, tmpVec).x;
+      selectedReadingBoxRotY = cfg.selectedReadingRotY;
+      const cardPlanePos = unprojectToZPlane(cardNdcX, readTargetNdcY, readPos.z, tmpVec);
+      readPos.x = cardPlanePos.x;
+      readPos.y = cardPlanePos.y;
+    } else {
+      selectedReadingBoxX = 0;
+      selectedReadingBoxRotY = 0;
+      const readPlaneCenter = unprojectToZPlane(0, readTargetNdcY, readPos.z, tmpVec);
+      readPos.x = 0;
+      readPos.y = readPlaneCenter.y;
+    }
 
     dummyObj.position.copy(readPos);
     dummyObj.lookAt(camera.position);
     readQuat.copy(dummyObj.quaternion);
+    readRestQuat
+      .copy(readQuat)
+      .multiply(tmpQuat2.setFromEuler(tmpEuler.set(cfg.readRestPitchRad, cfg.readRestYawRad, 0)));
 
-    const targetCardPxW = clamp(w * cfg.readTargetWidthRatio, cfg.readMinWidthPx, cfg.readMaxWidthPx);
     const desiredCardWorldW = (targetCardPxW / w) * readVisW;
     const scaleByW = desiredCardWorldW / CW;
     const scaleByH = (readVisH * cfg.readMaxHeightRatio) / CH;
     dynamicReadScale = Math.min(scaleByW, scaleByH);
-
-    // 4. Tray scales with scene, sits low-right, strictly below carousel row & right of reading card
-    dynamicTrayGroupScale = clamp(Math.min(w / 1600, h / 780), 0.72, 1.0);
-    trayGroup.scale.setScalar(dynamicTrayGroupScale);
-
-    const trayDist = Math.max(2.5, camZ - cfg.trayZ);
-    const trayHalfH = tanHalfFov * trayDist;
-    const trayHalfW = trayHalfH * aspect;
-    const trayHalfFootprintX = cfg.trayW * dynamicTrayGroupScale * 0.58;
-
-    const rightMarginWorld = (36 / w) * (trayHalfW * 2);
-    const readingCardHalfFrac = (targetCardPxW * 0.5 + 32) / w;
-    const minTrayCenterNdcX = readingCardHalfFrac * 2 + trayHalfFootprintX / trayHalfW + 0.04;
-    const maxTrayCenterNdcX = 1 - (trayHalfFootprintX + rightMarginWorld) / trayHalfW;
-    const desiredTrayNdcX = clamp(
-      Math.max(minTrayCenterNdcX, 0.76),
-      Math.min(minTrayCenterNdcX, maxTrayCenterNdcX),
-      maxTrayCenterNdcX,
-    );
-
-    const trayTargetPxY = clamp(h - 118, freeCenterPx + h * 0.27, h - 86);
-    const trayNdcY = 1 - (2 * trayTargetPxY) / h;
-    const trayWorld = unprojectToZPlane(desiredTrayNdcX, trayNdcY, cfg.trayZ, tmpVec);
-    trayGroup.position.set(trayWorld.x, trayWorld.y, cfg.trayZ);
-    trayGroup.updateMatrixWorld(true);
   }
 
   function startFlight(
@@ -2520,20 +1747,83 @@ export function mountProjects3DScene(
     });
   }
 
-  function getTrayLayerLocalY(layerIndex: number): number {
-    const capped = Math.min(layerIndex, cfg.trayMaxLayers);
-    const firstCardY = cfg.trayH * 0.5 + HALF_ACTIVE_T * cfg.trayScale + 0.004;
-    const perLayerStep = ACTIVE_STACK_T * cfg.trayScale + 0.012;
-    return firstCardY + capped * perLayerStep;
+  function getBoxSlotWorldTransform(
+    box: BoxRuntime,
+    folderIndex: number,
+    outSlotPos: Vector3,
+    outClearPos: Vector3,
+    outSlotNoFlipQuat: Quaternion,
+    outVelOut: Vector3,
+  ): number {
+    box.root.updateMatrixWorld(true);
+    const slotLocal = computeSlotLocalPos(folderIndex, box.cards.length, true, 0, tmpVec);
+    outSlotPos.copy(slotLocal).applyMatrix4(box.root.matrixWorld);
+
+    // Clear height strictly clears BOTH the box walls AND every folder standing in front of folderIndex
+    const frontObstacleTopY =
+      folderIndex === 0
+        ? BH * 0.5
+        : BH * 0.5 + cfg.folderFrontPeek + (folderIndex - 1) * cfg.folderStepY;
+    const clearLocalY = frontObstacleTopY + CH * 0.5 + 0.18;
+
+    outClearPos
+      .set(slotLocal.x, clearLocalY, slotLocal.z)
+      .applyMatrix4(box.root.matrixWorld);
+
+    // Unflipped world orientation of the slot (local +Y = box up, local +Z = box front)
+    box.root.getWorldQuaternion(outSlotNoFlipQuat);
+
+    // C1-matched exit velocity vector along the rail axis entering the Cubic Hermite glide
+    const tLift = cfg.openPhase1End;
+    const velScale = (4 / 3) * ((1 - tLift) / Math.max(0.05, tLift)) * 0.64;
+    outVelOut.copy(outClearPos).sub(outSlotPos).multiplyScalar(velScale);
+
+    return box.root.scale.x;
   }
 
-  function projectWorldToViewport(worldPos: Vector3): { x: number; y: number } {
-    const ndc = tmpVec2.copy(worldPos).project(camera);
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: rect.left + (ndc.x * 0.5 + 0.5) * rect.width,
-      y: rect.top + (-ndc.y * 0.5 + 0.5) * rect.height,
-    };
+  /**
+   * Shared C1-continuous, mathematically collision-free 3D card flight evaluator:
+   * - t in [0, tLift]: strictly straight-up/down on the box slot rail (localZ constant, back-facing,
+   *   zero rotation) so the card NEVER intersects box walls, open lid, or neighboring folders.
+   * - t in [tLift, 1]: C1-matched Cubic Hermite glide forward into clear open air in front of the box,
+   *   executing a smooth 180deg Y-flip (back -> front on open, front -> back on return) with >= 0.7
+   *   world units of clearance in front of the entire box at 90deg mid-flip.
+   */
+  function applyCardFlightPose(
+    card: CardRuntime,
+    t: number,
+    pSlot: Vector3,
+    pClear: Vector3,
+    vOut: Vector3,
+    pEnd: Vector3,
+    qSlotNoFlip: Quaternion,
+    qEndAligned: Quaternion,
+    sSlot: number,
+    sEnd: number,
+  ): void {
+    const tLift = cfg.openPhase1End;
+    if (t <= tLift) {
+      const u = clamp(t / Math.max(0.01, tLift), 0, 1);
+      const e = railExtractEase(u);
+      card.root.position.lerpVectors(pSlot, pClear, e);
+      // Strictly back-facing & parallel to slot walls (zero clipping)
+      card.root.quaternion.copy(qSlotNoFlip).multiply(slotRestQuat);
+      card.root.scale.setScalar(sSlot);
+      return;
+    }
+
+    const u = clamp((t - tLift) / Math.max(0.01, 1 - tLift), 0, 1);
+    evalCubicHermite(pClear, vOut, pEnd, u, card.root.position);
+
+    // Base pitch/yaw aligns smoothly from box angle to reading face angle
+    const rotU = easeOutCubic(u);
+    tmpQuat2.copy(qSlotNoFlip).slerp(qEndAligned, rotU);
+
+    // 180deg Y-flip occurs strictly in open air in front of the box (u in [0.18 .. 0.96])
+    const flipEased = easeInOutCubic(smoothstep01((u - 0.18) / 0.78));
+    tmpFlipQuat.setFromAxisAngle(Y_AXIS, Math.PI * (1 - flipEased));
+    card.root.quaternion.copy(tmpQuat2).multiply(tmpFlipQuat);
+    card.root.scale.setScalar(lerp(sSlot, sEnd, rotU));
   }
 
   function drainQueuedAction(): void {
@@ -2541,29 +1831,46 @@ export function mountProjects3DScene(
     queuedAction = null;
     if (!next) return;
 
-    if (next.type === 'reset') {
-      beginReset();
-    } else if (next.type === 'select-box') {
+    if (next.type === 'select-box') {
       if (state === 'shelf') {
+        beginSelectBox(next.index);
+      } else if (state === 'selected') {
+        if (selectedIndex === next.index) return;
+        queuedAction = next;
+        beginDeselectBox(false);
+      } else if (state === 'reading') {
+        queuedAction = { type: 'switch-box', index: next.index };
+        beginReturnCard(false);
+      }
+    } else if (next.type === 'switch-box') {
+      if (state === 'reading') {
+        queuedAction = next;
+        beginReturnCard(false);
+      } else if (state === 'selected') {
+        if (selectedIndex === next.index) return;
+        queuedAction = { type: 'select-box', index: next.index };
+        beginDeselectBox(false);
+      } else if (state === 'shelf') {
         beginSelectBox(next.index);
       }
     } else if (next.type === 'open-card') {
-      if (state === 'selected' || state === 'shelf') {
-        beginOpenCard(next.card, next.fromTray);
+      if (state === 'selected' && selectedIndex === next.card.homeBoxIndex) {
+        beginOpenCard(next.card);
       } else if (state === 'reading') {
+        if (readingCard === next.card) return;
         queuedAction = next;
-        beginThrowCardToTray(false);
+        beginReturnCard(false);
       }
-    } else if (next.type === 'throw-card') {
+    } else if (next.type === 'return-card') {
       if (state === 'reading') {
-        beginThrowCardToTray(next.restoreFocus);
+        beginReturnCard(next.restoreFocus);
       }
     } else if (next.type === 'deselect-box') {
-      if (state === 'selected') {
-        beginDeselectBox(next.restoreFocus);
-      } else if (state === 'reading') {
+      if (state === 'reading') {
         queuedAction = next;
-        beginThrowCardToTray(false);
+        beginReturnCard(false);
+      } else if (state === 'selected') {
+        beginDeselectBox(next.restoreFocus);
       }
     }
   }
@@ -2577,12 +1884,23 @@ export function mountProjects3DScene(
 
     clearStateTimer();
     selectedIndex = index;
-    blurFocusBoxIndex = index;
-    carouselTarget = index;
     state = 'selecting';
-    box.hovered = false;
+    boxYieldForReading = false;
+    nudgeRemaining = 0;
+    dragInertiaVel = 0;
+    setHoveredBoxIndex(-1);
+    box.returningToRow = false;
+    // Zoom ~1.15x of current scale, clamped so side boxes still arrive handsome & readable
+    box.selectedTargetScale = clamp(
+      box.root.scale.x * cfg.selectedZoomMultiplier,
+      cfg.centerScale * 1.06,
+      cfg.centerScale * cfg.selectedZoomMultiplier,
+    );
     updateBoxFrontVisual(box);
-    box.openAtMs = performance.now() + 360;
+    box.openAtMs = performance.now() + 260;
+
+    moveBoxToFrontScene(box);
+    setBackCanvasBlurred(true);
 
     for (const c of box.cards) {
       if (c.location === 'box') {
@@ -2614,38 +1932,30 @@ export function mountProjects3DScene(
           }
         }
         drainQueuedAction();
-      }, 240);
-    }, Math.round(cfg.lidOpenDurationSec * 720));
+      }, 210);
+    }, Math.round(cfg.lidOpenDurationSec * 680));
   }
 
-  function beginOpenCard(card: CardRuntime, fromTray: boolean): void {
-    if (card.busy) return;
+  function beginOpenCard(card: CardRuntime): void {
+    if (card.busy || selectedIndex !== card.homeBoxIndex) return;
+    const homeBox = boxes[card.homeBoxIndex];
+    if (!homeBox) return;
+
     const shouldMoveFocus =
       document.activeElement !== null && stageEl.contains(document.activeElement);
     clearStateTimer();
 
-    if (fromTray) {
-      trayCards = trayCards.filter((c) => c !== card);
-      trayCards.forEach((tc, idx) => {
-        if (!tc.busy) {
-          tc.root.position.y = getTrayLayerLocalY(idx);
-        }
-      });
-    }
-
     card.tabHovered = false;
     card.tabFocused = false;
-    card.trayFocused = false;
     card.hoveredBtn = -1;
     card.focusedBtn = -1;
-    card.pressedBtn = -1;
     card.location = 'reading';
     card.root.visible = true;
-    setLayerRecursive(card.root, 0);
-    resetCardSublayers(card);
-    syncCardFocusVisual(card);
+    drawCardFace(card, true);
 
     readingCard = card;
+    gapClosedCard = null;
+    // Keep box steady where it currently is (center on first open, left on direct folder switch) until card clears rim
     state = 'opening';
     syncControlsAndA11y();
     if (shouldMoveFocus) {
@@ -2653,40 +1963,60 @@ export function mountProjects3DScene(
     }
     callbacks.announce(`${card.project.title} ${copy.openedAnnouncementSuffix}`);
 
-    scene.attach(card.root);
-    const p0 = card.root.position.clone();
-    const q0 = card.root.quaternion.clone();
-    const s0 = card.root.scale.x;
+    // Snapshot world slot pose BEFORE attaching to frontScene (preserves persistent object identity)
+    const pSlot = new Vector3();
+    const pClear = new Vector3();
+    const vOut = new Vector3();
+    const qSlotNoFlip = new Quaternion();
+    getBoxSlotWorldTransform(
+      homeBox,
+      card.homeFolderIndex,
+      pSlot,
+      pClear,
+      qSlotNoFlip,
+      vOut,
+    );
 
-    const restPitch = isLayered ? cfg.readRestPitchRad : cfg.readSimpleRestPitchRad;
-    const restYaw = isLayered ? cfg.readRestYawRad : cfg.readSimpleRestYawRad;
-    const targetQuat = readQuat
-      .clone()
-      .multiply(new Quaternion().setFromEuler(new Euler(restPitch, restYaw, 0)));
-    const targetScale = dynamicReadScale;
-    const dur = fromTray ? cfg.reopenDurationSec : cfg.openArcDurationSec;
-    const arcH = fromTray ? cfg.openArcHeight * 1.15 : cfg.openArcHeight;
+    frontScene.attach(card.root);
+    const p0 = card.root.position.clone();
+    const s0 = card.root.scale.x;
+    const qReadAligned = alignQuaternionShortestPath(qSlotNoFlip, readRestQuat, new Quaternion());
 
     tilt.x = 0;
     tilt.y = 0;
-    readingMotionFactor = 0;
 
     startFlight(
       card,
-      dur,
+      cfg.openDurationSec,
       (t) => {
-        const e = easeInOutCubic(t);
-        card.root.position.lerpVectors(p0, readPos, e);
-        card.root.position.y += Math.sin(Math.PI * t) * arcH;
-        card.root.quaternion.copy(q0).slerp(targetQuat, e);
-        card.root.scale.setScalar(lerp(s0, targetScale, e));
+        // Keep box rock-steady while card extracts strictly along its vertical rail, then gently yield
+        if (t >= cfg.openPhase1End && !boxYieldForReading) {
+          boxYieldForReading = true;
+        }
+        if (t >= cfg.openGapCloseStart && gapClosedCard !== card) {
+          gapClosedCard = card;
+        }
+
+        applyCardFlightPose(
+          card,
+          t,
+          p0,
+          pClear,
+          vOut,
+          readPos,
+          qSlotNoFlip,
+          qReadAligned,
+          s0,
+          dynamicReadScale,
+        );
       },
       () => {
         if (state !== 'opening' || readingCard !== card) return;
         card.root.position.copy(readPos);
-        card.root.quaternion.copy(targetQuat);
+        card.root.quaternion.copy(readRestQuat);
         card.root.scale.setScalar(dynamicReadScale);
-        if (card.sheenMesh) card.sheenMesh.visible = true;
+        boxYieldForReading = true;
+        gapClosedCard = card;
         state = 'reading';
         syncControlsAndA11y();
         if (shouldMoveFocus && queuedAction === null) {
@@ -2702,97 +2032,108 @@ export function mountProjects3DScene(
     );
   }
 
-  function beginThrowCardToTray(restoreFocus: boolean): void {
+  /**
+   * Exact mathematical reverse of the collision-free exit path:
+   * - Other folders immediately re-open the gap & box lifts to receive at start of return.
+   * - Card glides backward in open air while flipping 180deg back to its archival back-face,
+   *   completes the turn cleanly before reaching pClear above the rim, then drops strictly straight
+   *   down along its vertical slot rail with zero clipping, finishing with a ~120ms tactile settle.
+   */
+  function beginReturnCard(restoreFocus: boolean): void {
     const card = readingCard;
     if (!card) {
+      boxYieldForReading = false;
       state = selectedIndex !== null ? 'selected' : 'shelf';
       syncControlsAndA11y();
       return;
     }
 
+    const homeBox = boxes[card.homeBoxIndex];
+    if (!homeBox) return;
+
     clearStateTimer();
-    readingCard = null;
     card.hoveredBtn = -1;
     card.focusedBtn = -1;
-    card.pressedBtn = -1;
-    resetCardSublayers(card);
-    setLayerRecursive(card.root, 0);
-    state = 'throwing';
+    card.tabHovered = false;
+    card.tabFocused = false;
+    // Immediately re-open folder gap; keep box on left when switching directly to another folder in the same box
+    gapClosedCard = null;
+    const isDirectFolderSwitch =
+      queuedAction?.type === 'open-card' && queuedAction.card.homeBoxIndex === card.homeBoxIndex;
+    boxYieldForReading = isDirectFolderSwitch;
+    state = 'returning';
+    drawCardFace(card, true);
     syncControlsAndA11y();
 
-    scene.attach(card.root);
-    const p0 = card.root.position.clone();
-    const q0 = card.root.quaternion.clone();
-    const s0 = card.root.scale.x;
+    frontScene.attach(card.root);
+    const pStart = card.root.position.clone();
+    const qStart = card.root.quaternion.clone();
+    const sStart = card.root.scale.x;
 
-    const sign = traySpreadCount % 2 === 0 ? 1 : -1;
-    traySpreadCount += 1;
-    const layerIdx = trayCards.length;
-    card.trayOffX = sign * (0.03 + Math.random() * 0.06);
-    card.trayOffZ = (Math.random() - 0.5) * 0.09;
-    card.trayYaw = sign * (0.045 + Math.random() * 0.11);
-    const localY = getTrayLayerLocalY(layerIdx);
-
-    trayGroup.updateMatrixWorld(true);
-    const localLand = new Vector3(card.trayOffX, localY, card.trayOffZ);
-    const worldLand = trayGroup.localToWorld(localLand.clone());
-    const trayWorldQ = new Quaternion();
-    trayGroup.getWorldQuaternion(trayWorldQ);
-    const localFlatQ = new Quaternion().setFromEuler(new Euler(-Math.PI * 0.5, card.trayYaw, 0, 'YXZ'));
-    const worldFlatQ = trayWorldQ.clone().multiply(localFlatQ);
-    const worldTargetScale = cfg.trayScale * dynamicTrayGroupScale;
-
-    const hopFrac = clamp(cfg.throwHopSec / cfg.throwDurationSec, 0.08, 0.2);
-    const settleFrac = clamp(cfg.throwSettleSec / cfg.throwDurationSec, 0.12, 0.25);
-    const arcEndFrac = 1 - settleFrac;
-    const hopPos = p0.clone().lerp(worldLand, 0.1);
-    hopPos.y += cfg.throwHopHeight;
-    let dustFired = false;
+    const settleFrac = clamp(cfg.returnSettleSec / cfg.returnDurationSec, 0.12, 0.2);
+    const travelFrac = 1 - settleFrac;
 
     startFlight(
       card,
-      cfg.throwDurationSec,
+      cfg.returnDurationSec,
       (t) => {
-        if (t <= hopFrac) {
-          const u = easeOutCubic(t / hopFrac);
-          card.root.position.lerpVectors(p0, hopPos, u);
-          card.root.scale.setScalar(lerp(s0, s0 * 0.96, u));
-        } else if (t <= arcEndFrac) {
-          const u = (t - hopFrac) / (arcEndFrac - hopFrac);
-          const e = easeInOutCubic(u);
-          card.root.position.lerpVectors(hopPos, worldLand, e);
-          card.root.position.y += Math.sin(Math.PI * u) * cfg.throwArcHeight;
-          card.root.quaternion.copy(q0).slerp(worldFlatQ, e);
-          card.root.scale.setScalar(lerp(s0 * 0.96, worldTargetScale, e));
+        const sSlot = getBoxSlotWorldTransform(
+          homeBox,
+          card.homeFolderIndex,
+          tmpSlotPos,
+          tmpClearPos,
+          tmpQuat,
+          tmpVelOut,
+        );
+        alignQuaternionShortestPath(tmpQuat, qStart, tmpTargetQuat);
+
+        if (t <= travelFrac) {
+          const tRev = 1 - t / Math.max(0.01, travelFrac);
+          applyCardFlightPose(
+            card,
+            tRev,
+            tmpSlotPos,
+            tmpClearPos,
+            tmpVelOut,
+            pStart,
+            tmpQuat,
+            tmpTargetQuat,
+            sSlot,
+            sStart,
+          );
         } else {
-          if (!dustFired) {
-            dustFired = true;
-            if (cfg.landDust && !isTabHidden && isNearViewport) {
-              const pt = projectWorldToViewport(worldLand);
-              callbacks.onTrayLandDust({ x: pt.x, y: pt.y, count: cfg.landDustCount });
-            }
-          }
-          const u = (t - arcEndFrac) / settleFrac;
-          const bounce = Math.sin(u * Math.PI * 2) * Math.exp(-u * 3.8) * 0.04;
-          card.root.position.copy(worldLand);
-          card.root.position.y += Math.max(-0.008, bounce);
-          card.root.quaternion.copy(worldFlatQ);
-          card.root.scale.setScalar(worldTargetScale * (1 + bounce * 0.28));
+          // Final ~120ms tiny physical settle (<= 0.03 units along box local -Y)
+          const u = (t - travelFrac) / Math.max(0.01, settleFrac);
+          const dip = Math.sin(u * Math.PI) * (1 - u) * cfg.returnSettleDip;
+          tmpDipVec.set(0, -dip, 0).applyQuaternion(tmpQuat);
+          card.root.position.copy(tmpSlotPos).add(tmpDipVec);
+          card.root.quaternion.copy(tmpQuat).multiply(slotRestQuat);
+          card.root.scale.setScalar(sSlot);
         }
       },
       () => {
-        card.location = 'tray';
-        syncCardFocusVisual(card);
-        trayGroup.attach(card.root);
-        card.root.position.set(card.trayOffX, localY, card.trayOffZ);
-        card.root.quaternion.copy(localFlatQ);
-        card.root.scale.setScalar(cfg.trayScale);
+        // Card lands back inside its box group, back-facing & indistinguishable from its neighbours
+        const slotLocal = computeSlotLocalPos(
+          card.homeFolderIndex,
+          homeBox.cards.length,
+          true,
+          0,
+          tmpSlotPos,
+        );
+        homeBox.root.attach(card.root);
+        card.root.position.copy(slotLocal);
+        card.root.quaternion.copy(slotRestQuat);
+        card.root.scale.setScalar(1);
+        card.location = 'box';
+        readingCard = null;
+        gapClosedCard = null;
+        const willOpenAnotherInBox =
+          queuedAction?.type === 'open-card' && queuedAction.card.homeBoxIndex === card.homeBoxIndex;
+        boxYieldForReading = willOpenAnotherInBox;
+        drawCardFace(card, true);
 
-        trayCards = trayCards.filter((c) => c !== card);
-        trayCards.push(card);
-
-        callbacks.announce(`${card.project.title} ${copy.movedToTrayAnnouncementSuffix}`);
-        state = selectedIndex !== null ? 'selected' : 'shelf';
+        callbacks.announce(`${card.project.title} ${copy.returnedAnnouncementSuffix}`);
+        state = 'selected';
         syncControlsAndA11y();
 
         if (queuedAction !== null) {
@@ -2805,8 +2146,18 @@ export function mountProjects3DScene(
   }
 
   function beginDeselectBox(restoreFocus: boolean): void {
+    // Safety invariant: card MUST be back in its folder before deselecting
+    if (readingCard !== null) {
+      queuedAction = { type: 'deselect-box', restoreFocus };
+      if (state === 'reading') {
+        beginReturnCard(false);
+      }
+      return;
+    }
+
     if (selectedIndex === null) {
       state = 'shelf';
+      setBackCanvasBlurred(false);
       syncControlsAndA11y();
       return;
     }
@@ -2814,23 +2165,61 @@ export function mountProjects3DScene(
     const closingIndex = selectedIndex;
     const box = boxes[closingIndex];
     clearStateTimer();
+    boxYieldForReading = false;
     state = 'deselecting';
+    setBackCanvasBlurred(false);
     syncControlsAndA11y();
     callbacks.announce(copy.backToBoxesAnnouncement);
 
     if (box) {
       box.openAtMs = Number.POSITIVE_INFINITY;
+      box.returningToRow = true;
+
       stateTimerId = window.setTimeout(() => {
         if (state !== 'deselecting') return;
         box.lidTarget = 0;
         stateTimerId = window.setTimeout(() => {
           if (state !== 'deselecting') return;
           stateTimerId = null;
+
+          // Ensure every card is cleanly hidden inside its closed home box
           for (const c of box.cards) {
-            if (c.location === 'box') {
-              c.root.visible = false;
+            if (c.root.parent !== box.root) {
+              box.root.attach(c.root);
             }
+            const restSlot = computeSlotLocalPos(
+              c.homeFolderIndex,
+              box.cards.length,
+              false,
+              0,
+              tmpSlotPos,
+            );
+            c.root.position.copy(restSlot);
+            c.root.quaternion.copy(slotRestQuat);
+            c.root.scale.setScalar(1);
+            c.location = 'box';
+            c.root.visible = false;
           }
+
+          // Snap box into its row slot and move back to backScene
+          const rowX = getBoxWrappedX(box.index);
+          const d = rowSpacing > 0 ? rowX / rowSpacing : 0;
+          const absD = Math.abs(d);
+          const falloff = clamp(absD / 1.5, 0, 1);
+          box.root.position.set(
+            rowX,
+            dynamicRowBaseY + Math.sin(elapsedSec * 0.72 + box.phase) * cfg.idleBobAmp,
+            -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep,
+          );
+          box.root.rotation.set(
+            0.08 + Math.sin(elapsedSec * 0.58 + box.phase) * 0.015,
+            clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp),
+            0,
+          );
+          box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff));
+          box.returningToRow = false;
+
+          moveBoxToBackScene(box);
           selectedIndex = null;
           state = 'shelf';
           syncControlsAndA11y();
@@ -2845,275 +2234,6 @@ export function mountProjects3DScene(
     }
   }
 
-  /**
-   * D5: Physical Reset sequence.
-   * Groups cards by home box:
-   * - On-screen receiving boxes open their lid BEFORE first card arrives, each card arcs
-   *   above the open top then drops inside into its slot, and lid closes +0.25s after last card lands.
-   * - Off-screen boxes skip lid opening & high arc; cards shrink straight into the box position.
-   * - Total duration stays <= ~1.4s regardless of card count; rapid Reset clicks ignored while running.
-   */
-  function beginReset(): void {
-    if (state === 'resetting') return;
-    if (state === 'shelf' && trayCards.length === 0 && selectedIndex === null && !readingCard) {
-      return;
-    }
-
-    clearStateTimer();
-    clearResetTimers();
-    queuedAction = null;
-
-    const toReturn: CardRuntime[] = [];
-    if (readingCard) {
-      resetCardSublayers(readingCard);
-      toReturn.push(readingCard);
-      readingCard = null;
-    }
-    for (let i = trayCards.length - 1; i >= 0; i--) {
-      const tc = trayCards[i];
-      if (tc) toReturn.push(tc);
-    }
-    trayCards = [];
-
-    const prevSelected = selectedIndex;
-    selectedIndex = null;
-    state = 'resetting';
-
-    // Group out-of-box cards by their home box index
-    const byBox = new Map<number, CardRuntime[]>();
-    for (const card of toReturn) {
-      const list = byBox.get(card.homeBoxIndex);
-      if (list) {
-        list.push(card);
-      } else {
-        byBox.set(card.homeBoxIndex, [card]);
-      }
-    }
-
-    // Close any box that was open/hovered and is NOT receiving cards
-    for (const box of boxes) {
-      box.openAtMs = Number.POSITIVE_INFINITY;
-      box.hovered = false;
-      updateBoxFrontVisual(box);
-      if (!byBox.has(box.index)) {
-        box.resetLidOpen = false;
-        box.resetFastLid = true;
-        box.lidTarget = 0;
-      }
-    }
-
-    syncControlsAndA11y();
-    callbacks.announce(copy.resetAnnouncement);
-
-    const finishReset = (): void => {
-      if (state !== 'resetting') return;
-      for (const box of boxes) {
-        box.resetLidOpen = false;
-        box.resetFastLid = false;
-        box.lidTarget = 0;
-        for (const c of box.cards) {
-          c.location = 'box';
-          c.busy = false;
-          c.hoveredBtn = -1;
-          c.focusedBtn = -1;
-          c.pressedBtn = -1;
-          c.tabHovered = false;
-          c.tabFocused = false;
-          c.trayFocused = false;
-          resetCardSublayers(c);
-          syncCardFocusVisual(c);
-          setLayerRecursive(c.root, 0);
-          box.root.attach(c.root);
-          c.root.position.set(0, -0.02, BD * 0.5 - 0.24 - c.homeFolderIndex * ACTIVE_FOLDER_STEP_Z);
-          c.root.quaternion.copy(identityQuat);
-          c.root.scale.setScalar(1);
-          c.root.visible = false;
-        }
-      }
-      state = 'shelf';
-      syncControlsAndA11y();
-      if (prevSelected !== null) {
-        boxA11yBtns[prevSelected]?.focus({ preventScroll: true });
-      }
-    };
-
-    if (byBox.size === 0) {
-      const tid = window.setTimeout(finishReset, 380);
-      resetTimers.push(tid);
-      return;
-    }
-
-    // Order receiving boxes closest-to-center first so on-screen animation reads cleanly
-    const boxEntries = Array.from(byBox.entries()).sort(
-      ([a], [b]) => Math.abs(a - carouselPos) - Math.abs(b - carouselPos),
-    );
-
-    let pendingBoxes = boxEntries.length;
-    const markBoxDone = (): void => {
-      pendingBoxes -= 1;
-      if (pendingBoxes <= 0) {
-        finishReset();
-      }
-    };
-
-    let visibleBoxRank = 0;
-
-    for (const [homeBoxIndex, boxCards] of boxEntries) {
-      const homeBox = boxes[homeBoxIndex];
-      if (!homeBox) {
-        markBoxDone();
-        continue;
-      }
-
-      // Check if home box is visible on screen (predict its shelf target NDC X)
-      const shelfTargetX = (homeBoxIndex - carouselTarget) * dynamicCarouselSpacing;
-      const shelfTargetZ = -Math.min(cfg.sideDepthMax, Math.abs(homeBoxIndex - carouselTarget)) * cfg.sideDepthPerStep;
-      tmpVec.set(shelfTargetX, dynamicCarouselBaseY, shelfTargetZ).project(camera);
-      const isBoxOnScreen = Math.abs(tmpVec.x) <= 1.06;
-
-      if (!isBoxOnScreen) {
-        // Off-screen box: skip lid opening and arc; shrink cards straight into the box position
-        let remainingOff = boxCards.length;
-        for (const card of boxCards) {
-          setLayerRecursive(card.root, 0);
-          scene.attach(card.root);
-          const p0 = card.root.position.clone();
-          const q0 = card.root.quaternion.clone();
-          const s0 = card.root.scale.x;
-
-          startFlight(
-            card,
-            0.28,
-            (t) => {
-              homeBox.root.updateMatrixWorld(true);
-              const targetWorld = homeBox.root.getWorldPosition(tmpVec);
-              const e = easeInOutCubic(t);
-              card.root.position.lerpVectors(p0, targetWorld, e);
-              card.root.quaternion.copy(q0).slerp(identityQuat, e);
-              card.root.scale.setScalar(lerp(s0, 0.08, e));
-            },
-            () => {
-              card.location = 'box';
-              homeBox.root.attach(card.root);
-              card.root.position.set(0, -0.02, BD * 0.5 - 0.24 - card.homeFolderIndex * ACTIVE_FOLDER_STEP_Z);
-              card.root.quaternion.copy(identityQuat);
-              card.root.scale.setScalar(1);
-              card.root.visible = false;
-              remainingOff -= 1;
-              if (remainingOff <= 0) markBoxDone();
-            },
-          );
-        }
-        continue;
-      }
-
-      // On-screen receiving box: stagger boxes by ~120ms (capped so total <= ~1.4s)
-      const boxDelayMs = Math.min(visibleBoxRank * cfg.resetBoxStaggerMs, 180);
-      visibleBoxRank += 1;
-
-      const cardCount = boxCards.length;
-      const lidLeadMs = 115;
-      const cardStaggerMs = cardCount <= 1 ? 0 : Math.min(60, Math.floor(110 / (cardCount - 1)));
-      const flightDurSec = 0.44;
-      const closeDelayMs = cfg.resetLidCloseDelayMs; // +250ms after last card lands
-      const lidShutWaitMs = 200;
-
-      // (a) Open this box's lid BEFORE its first card arrives
-      const openTid = window.setTimeout(() => {
-        if (isDestroyed || state !== 'resetting') return;
-        homeBox.resetLidOpen = true;
-        homeBox.resetFastLid = true;
-        homeBox.lidTarget = cfg.lidOpenRestRad;
-      }, boxDelayMs);
-      resetTimers.push(openTid);
-
-      let remainingInBox = cardCount;
-
-      boxCards.forEach((card, cardRank) => {
-        const launchMs = boxDelayMs + lidLeadMs + cardRank * cardStaggerMs;
-        const launchTid = window.setTimeout(() => {
-          if (isDestroyed || state !== 'resetting') return;
-          setLayerRecursive(card.root, 0);
-          card.root.visible = true;
-          scene.attach(card.root);
-          const p0 = card.root.position.clone();
-          const q0 = card.root.quaternion.clone();
-          const s0 = card.root.scale.x;
-          const slotZ = BD * 0.5 - 0.24 - card.homeFolderIndex * ACTIVE_FOLDER_STEP_Z;
-
-          // (b) Phase 1 (0..0.60): arc to point just above open top; Phase 2 (0.60..1): drop vertically inside
-          const dropStart = 0.6;
-          startFlight(
-            card,
-            flightDurSec,
-            (t) => {
-              homeBox.root.updateMatrixWorld(true);
-              const boxQ = homeBox.root.getWorldQuaternion(tmpQuat);
-              const boxScale = homeBox.root.scale.x;
-
-              // Point just above the open box rim
-              const hoverWorld = homeBox.root.localToWorld(
-                tmpVec.set(0, BH * 0.5 + CH * 0.62, slotZ),
-              );
-              // Final slot inside the box (visible through the open top)
-              const insideWorld = homeBox.root.localToWorld(
-                tmpVec2.set(0, BH * 0.5 - CH * 0.5 + 0.06, slotZ),
-              );
-
-              if (t <= dropStart) {
-                const u = t / dropStart;
-                const e = easeInOutCubic(u);
-                card.root.position.lerpVectors(p0, hoverWorld, e);
-                card.root.position.y += Math.sin(Math.PI * u) * 0.58;
-                card.root.quaternion.copy(q0).slerp(boxQ, e);
-                card.root.scale.setScalar(lerp(s0, boxScale, e));
-              } else {
-                const u = (t - dropStart) / (1 - dropStart);
-                const e = easeInOutCubic(u);
-                card.root.position.lerpVectors(hoverWorld, insideWorld, e);
-                card.root.quaternion.copy(boxQ);
-                card.root.scale.setScalar(boxScale);
-              }
-            },
-            () => {
-              // Seated visibly inside the open box until lid shuts
-              card.location = 'box';
-              homeBox.root.attach(card.root);
-              card.root.position.set(0, BH * 0.5 - CH * 0.5 + 0.04, slotZ);
-              card.root.quaternion.copy(identityQuat);
-              card.root.scale.setScalar(1);
-              card.root.visible = true;
-
-              remainingInBox -= 1;
-              if (remainingInBox <= 0) {
-                // (c) +0.25s after last card of this box lands -> close its lid
-                const closeTid = window.setTimeout(() => {
-                  if (isDestroyed || state !== 'resetting') return;
-                  homeBox.lidTarget = 0;
-                  const doneTid = window.setTimeout(() => {
-                    if (isDestroyed || state !== 'resetting') return;
-                    for (const c of homeBox.cards) {
-                      if (c.location === 'box') {
-                        c.root.position.y = -0.02;
-                        c.root.visible = false;
-                      }
-                    }
-                    homeBox.resetLidOpen = false;
-                    homeBox.resetFastLid = false;
-                    markBoxDone();
-                  }, lidShutWaitMs);
-                  resetTimers.push(doneTid);
-                }, closeDelayMs);
-                resetTimers.push(closeTid);
-              }
-            },
-          );
-        }, launchMs);
-        resetTimers.push(launchTid);
-      });
-    }
-  }
-
   function restoreFocusAfterBack(): void {
     if (
       lastOpenerEl &&
@@ -3125,114 +2245,154 @@ export function mountProjects3DScene(
     }
     if (selectedIndex !== null) {
       const box = boxes[selectedIndex];
-      const firstInBox = box?.cards.find((c) => c.location === 'box');
-      if (firstInBox) {
-        projectA11yBtns.get(firstInBox.project.id)?.focus({ preventScroll: true });
+      const firstCard = box?.cards[0];
+      if (firstCard) {
+        projectA11yBtns.get(firstCard.project.id)?.focus({ preventScroll: true });
         return;
       }
       backBtn.focus({ preventScroll: true });
       return;
     }
-    boxA11yBtns[Math.round(carouselTarget)]?.focus({ preventScroll: true });
+    boxA11yBtns[0]?.focus({ preventScroll: true });
   }
 
   function requestSelectBox(index: number): void {
     if (index < 0 || index >= boxes.length) return;
-    if (revealProgress < cfg.revealInteractiveThreshold || state === 'resetting') return;
+    if (revealProgress < cfg.revealInteractiveThreshold) return;
 
     if (state === 'shelf') {
       beginSelectBox(index);
+    } else if (state === 'selected') {
+      if (selectedIndex === index) return;
+      queuedAction = { type: 'select-box', index };
+      beginDeselectBox(false);
+    } else if (state === 'reading') {
+      if (selectedIndex === index) return;
+      queuedAction = { type: 'switch-box', index };
+      beginReturnCard(false);
+    } else if (state === 'selecting' || state === 'opening' || state === 'returning') {
+      if (selectedIndex === index) return;
+      queuedAction = { type: 'switch-box', index };
     } else if (state === 'deselecting') {
       queuedAction = { type: 'select-box', index };
     }
   }
 
-  function requestOpenCard(card: CardRuntime, fromTray: boolean): void {
-    if (revealProgress < cfg.revealInteractiveThreshold || state === 'resetting') return;
-    if (!fromTray && card.location !== 'box') return;
-    if (fromTray && card.location !== 'tray') return;
+  function requestOpenCard(card: CardRuntime): void {
+    if (revealProgress < cfg.revealInteractiveThreshold) return;
 
-    if (state === 'selected' || (fromTray && state === 'shelf')) {
-      beginOpenCard(card, fromTray);
+    if (state === 'selected') {
+      if (card.homeBoxIndex === selectedIndex && card.location === 'box') {
+        beginOpenCard(card);
+      }
     } else if (state === 'reading') {
       if (readingCard === card) return;
-      queuedAction = { type: 'open-card', card, fromTray };
-      beginThrowCardToTray(false);
-    } else if (
-      state === 'selecting' ||
-      state === 'opening' ||
-      state === 'throwing' ||
-      state === 'deselecting'
-    ) {
-      queuedAction = { type: 'open-card', card, fromTray };
+      if (card.homeBoxIndex === selectedIndex) {
+        queuedAction = { type: 'open-card', card };
+        beginReturnCard(false);
+      }
+    } else if (state === 'selecting' || state === 'opening' || state === 'returning') {
+      if (card.homeBoxIndex === selectedIndex) {
+        queuedAction = { type: 'open-card', card };
+      }
     }
   }
 
   function requestStepBack(restoreFocus: boolean): void {
-    if (state === 'shelf' || state === 'resetting') return;
+    if (state === 'shelf') return;
 
     if (state === 'reading') {
       queuedAction = null;
-      beginThrowCardToTray(restoreFocus);
+      beginReturnCard(restoreFocus);
     } else if (state === 'opening') {
-      queuedAction = { type: 'throw-card', restoreFocus };
-    } else if (state === 'throwing') {
-      queuedAction = null;
+      queuedAction = { type: 'return-card', restoreFocus };
+    } else if (state === 'returning') {
+      // Pressing back again while returning queues deselect after card lands
+      queuedAction = { type: 'deselect-box', restoreFocus };
     } else if (state === 'selected') {
       queuedAction = null;
       beginDeselectBox(restoreFocus);
     } else if (state === 'selecting') {
       queuedAction = { type: 'deselect-box', restoreFocus };
+    } else if (state === 'deselecting') {
+      queuedAction = null;
     }
   }
 
   /**
-   * D4.2: When leaving the Projects section (< 35% visible), restore a clean shelf state
-   * via the exact same state machine (throw reading card to tray -> deselect open box; tray keeps cards).
+   * S2.6: Leaving the section (< ~35% visible):
+   * Return card if open -> deselect box (folders lower, lid closes, rejoins row) -> resume flow.
    */
   function requestLeaveRestore(): void {
-    if (state === 'shelf' || state === 'resetting' || state === 'deselecting') return;
+    if (state === 'shelf' || state === 'deselecting') return;
 
     clearHoverStates();
     if (state === 'reading') {
-      queuedAction = selectedIndex !== null ? { type: 'deselect-box', restoreFocus: false } : null;
-      beginThrowCardToTray(false);
-    } else if (state === 'opening' || state === 'throwing') {
-      queuedAction =
-        selectedIndex !== null
-          ? { type: 'deselect-box', restoreFocus: false }
-          : { type: 'throw-card', restoreFocus: false };
+      queuedAction = { type: 'deselect-box', restoreFocus: false };
+      beginReturnCard(false);
+    } else if (state === 'opening' || state === 'returning' || state === 'selecting') {
+      queuedAction = { type: 'deselect-box', restoreFocus: false };
     } else if (state === 'selected') {
       queuedAction = null;
       beginDeselectBox(false);
-    } else if (state === 'selecting') {
-      queuedAction = { type: 'deselect-box', restoreFocus: false };
     }
   }
 
-  // Raycast picking
+  // Raycast picking (uses frontCanvas bounds; shared camera works on BOTH frontScene and backScene!)
   function raycastList(clientX: number, clientY: number, objects: Object3D[]) {
     if (objects.length === 0) return null;
-    const r = canvas.getBoundingClientRect();
+    const r = frontCanvas.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return null;
     pointerNdc.set(
       ((clientX - r.left) / r.width) * 2 - 1,
       -((clientY - r.top) / r.height) * 2 + 1,
     );
     raycaster.setFromCamera(pointerNdc, camera);
-    const hits = raycaster.intersectObjects(objects, false);
+    scratchIntersections.length = 0;
+    const hits = raycaster.intersectObjects(objects, false, scratchIntersections);
     return hits[0] ?? null;
   }
 
-  function getSimpleButtonHitIndex(
+  function raycastBoxesFromCurrentNdc(): number {
+    if (allBoxHitMeshes.length === 0) return -1;
+    backScene.updateMatrixWorld(true);
+    pointerNdc.set(ptrNorm.x, -ptrNorm.y);
+    raycaster.setFromCamera(pointerNdc, camera);
+    scratchIntersections.length = 0;
+    const hits = raycaster.intersectObjects(allBoxHitMeshes, false, scratchIntersections);
+    const first = hits[0];
+    if (first && typeof first.object.userData.boxIndex === 'number') {
+      return first.object.userData.boxIndex as number;
+    }
+    return -1;
+  }
+
+  function setHoveredBoxIndex(nextIndex: number): void {
+    if (hoveredBoxIndex === nextIndex) return;
+    const wasHoveringBox = hoveredBoxIndex !== -1;
+    hoveredBoxIndex = nextIndex;
+    if (wasHoveringBox && nextIndex === -1 && state === 'shelf') {
+      flowResumeAtMs = performance.now() + cfg.flowHoverResumeDelayMs;
+    }
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i]!;
+      const nextHov = b.index === nextIndex;
+      if (b.hovered !== nextHov) {
+        b.hovered = nextHov;
+        updateBoxFrontVisual(b);
+      }
+    }
+  }
+
+  function getCardButtonHitIndex(
     card: CardRuntime,
     hit: ReturnType<typeof raycastList>,
   ): number {
-    if (!hit || hit.object !== card.simpleFaceMesh || !hit.uv) return -1;
-    const cx = hit.uv.x * LOGICAL_CARD_W;
-    const cy = (1 - hit.uv.y) * LOGICAL_CARD_H;
-    for (let i = 0; i < card.simpleButtons.length; i++) {
-      const b = card.simpleButtons[i];
+    if (!hit || hit.object !== card.faceMesh || !hit.uv) return -1;
+    const cx = hit.uv.x * cfg.cardLogicalW;
+    const cy = (1 - hit.uv.y) * cfg.cardLogicalH;
+    for (let i = 0; i < card.buttons.length; i++) {
+      const b = card.buttons[i];
       if (b && cx >= b.x && cx <= b.x + b.w && cy >= b.y && cy <= b.y + b.h) {
         return i;
       }
@@ -3243,33 +2403,23 @@ export function mountProjects3DScene(
   type HitResult =
     | { readonly type: 'reading'; readonly card: CardRuntime; readonly btnIdx: number }
     | { readonly type: 'folder'; readonly card: CardRuntime }
-    | { readonly type: 'tray'; readonly card: CardRuntime }
     | { readonly type: 'box'; readonly boxIndex: number }
     | { readonly type: 'bg' };
 
   function hitTest(clientX: number, clientY: number): HitResult {
+    // 1. Reading card (front scene)
     if (readingCard && state === 'reading') {
-      if (readingCard.style === 'layered' && readingCard.keyHitMeshes.length > 0) {
-        const keyHit = raycastList(clientX, clientY, readingCard.keyHitMeshes);
-        if (keyHit && typeof keyHit.object.userData.btnIndex === 'number') {
-          return {
-            type: 'reading',
-            card: readingCard,
-            btnIdx: keyHit.object.userData.btnIndex as number,
-          };
-        }
-      }
       const bodyHit = raycastList(clientX, clientY, readingCard.hitMeshes);
       if (bodyHit) {
-        const btnIdx =
-          readingCard.style === 'simple' ? getSimpleButtonHitIndex(readingCard, bodyHit) : -1;
+        const btnIdx = getCardButtonHitIndex(readingCard, bodyHit);
         return { type: 'reading', card: readingCard, btnIdx };
       }
     }
 
+    // 2. Folders inside selected box (front scene)
     if (
       selectedIndex !== null &&
-      (state === 'selected' || state === 'reading' || state === 'opening' || state === 'throwing')
+      (state === 'selected' || state === 'reading' || state === 'opening' || state === 'returning')
     ) {
       scratchHitList.length = 0;
       const selBox = boxes[selectedIndex];
@@ -3290,27 +2440,15 @@ export function mountProjects3DScene(
       }
     }
 
-    if (trayCards.length > 0 && state !== 'resetting') {
-      scratchHitList.length = 0;
-      for (let i = 0; i < trayCards.length; i++) {
-        const c = trayCards[i]!;
-        if (!c.busy) {
-          for (let j = 0; j < c.hitMeshes.length; j++) {
-            scratchHitList.push(c.hitMeshes[j]!);
-          }
-        }
-      }
-      const h = raycastList(clientX, clientY, scratchHitList);
-      if (h) {
-        const rt = h.object.userData.runtime as CardRuntime | undefined;
-        if (rt) return { type: 'tray', card: rt };
-      }
-    }
-
-    if (state === 'shelf' && selectedIndex === null) {
+    // 3. Boxes (shelf: any box; selected/reading: clicking ANOTHER blurred box switches to it!)
+    if (state === 'shelf' || state === 'selected' || state === 'reading') {
+      backScene.updateMatrixWorld(true);
       const h = raycastList(clientX, clientY, allBoxHitMeshes);
       if (h && typeof h.object.userData.boxIndex === 'number') {
-        return { type: 'box', boxIndex: h.object.userData.boxIndex as number };
+        const idx = h.object.userData.boxIndex as number;
+        if (state === 'shelf' || idx !== selectedIndex) {
+          return { type: 'box', boxIndex: idx };
+        }
       }
     }
 
@@ -3321,38 +2459,39 @@ export function mountProjects3DScene(
     if (readingCard) {
       const prevBtn = readingCard.hoveredBtn;
       readingCard.hoveredBtn = -1;
-      readingCard.pressedBtn = -1;
-      if (readingCard.style === 'simple' && prevBtn !== -1) {
-        drawSimpleCardFace(readingCard);
-      }
+      if (prevBtn !== -1) drawCardFace(readingCard);
     }
     for (const c of allCards) {
       if (c.tabHovered) {
         c.tabHovered = false;
-        syncCardFocusVisual(c);
+        drawCardFace(c);
       }
     }
-    for (const b of boxes) {
-      if (b.hovered) {
-        b.hovered = false;
-        updateBoxFrontVisual(b);
-      }
-    }
-    canvas.style.cursor = 'default';
+    setHoveredBoxIndex(-1);
+    frontCanvas.style.cursor = 'default';
   }
 
-  // Pointer & drag interaction
+  const handleStageFocusIn = (): void => {
+    isFocusInStage = true;
+  };
+
+  const handleStageFocusOut = (ev: FocusEvent): void => {
+    const next = ev.relatedTarget as Node | null;
+    if (!next || !stageEl.contains(next)) {
+      isFocusInStage = false;
+    }
+  };
+
+  stageEl.addEventListener('focusin', handleStageFocusIn);
+  stageEl.addEventListener('focusout', handleStageFocusOut);
+
+  // Pointer & drag interaction on frontCanvas ONLY (S2.4: pointer events only on front canvas)
   const handlePointerDown = (ev: PointerEvent): void => {
     if (ev.button !== 0 && ev.pointerType === 'mouse') return;
     if (revealProgress < cfg.revealInteractiveThreshold) return;
 
-    let pressedKeyIdx = -1;
-    if (readingCard && state === 'reading') {
-      const hit = hitTest(ev.clientX, ev.clientY);
-      if (hit.type === 'reading' && hit.btnIdx >= 0) {
-        pressedKeyIdx = hit.btnIdx;
-        readingCard.pressedBtn = pressedKeyIdx;
-      }
+    if (ev.pointerType !== 'mouse') {
+      isTouchingStage = true;
     }
 
     downState = {
@@ -3360,23 +2499,24 @@ export function mountProjects3DScene(
       lx: ev.clientX,
       lastMs: performance.now(),
       pointerId: ev.pointerId,
-      pressedKeyIdx,
+      pointerType: ev.pointerType,
     };
-    isDraggingCarousel = false;
-    carouselVel = 0;
+    isDraggingRow = false;
+    dragInertiaVel = 0;
     try {
-      canvas.setPointerCapture(ev.pointerId);
+      frontCanvas.setPointerCapture(ev.pointerId);
     } catch {
       // ignore synthetic events
     }
   };
 
   const handlePointerMove = (ev: PointerEvent): void => {
-    const r = canvas.getBoundingClientRect();
+    const r = frontCanvas.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) {
       ptrNorm.x = clamp(((ev.clientX - r.left) / r.width) * 2 - 1, -1, 1);
       ptrNorm.y = clamp(((ev.clientY - r.top) / r.height) * 2 - 1, -1, 1);
-      lastPointerMoveAtMs = performance.now();
+      isPointerInsideCanvas = true;
+      isMouseInsideCanvas = ev.pointerType === 'mouse';
     }
 
     if (
@@ -3384,22 +2524,28 @@ export function mountProjects3DScene(
       downState.pointerId === ev.pointerId &&
       state === 'shelf' &&
       selectedIndex === null &&
-      boxes.length > 1
+      canFlow
     ) {
       const totalDx = ev.clientX - downState.x;
-      if (!isDraggingCarousel && Math.abs(totalDx) >= cfg.dragThresholdPx) {
-        isDraggingCarousel = true;
+      if (!isDraggingRow && Math.abs(totalDx) >= cfg.flowDragThresholdPx) {
+        isDraggingRow = true;
+        nudgeRemaining = 0;
         clearHoverStates();
-        canvas.style.cursor = 'grabbing';
+        frontCanvas.style.cursor = 'grabbing';
       }
-      if (isDraggingCarousel) {
+      if (isDraggingRow) {
         const nowMs = performance.now();
-        const dx = ev.clientX - downState.lx;
+        const dxPx = ev.clientX - downState.lx;
         const dtSec = Math.max(0.004, (nowMs - downState.lastMs) * 0.001);
-        const deltaPos = -dx * cfg.dragSensitivity;
-        carouselPos = clamp(carouselPos + deltaPos, -0.35, boxes.length - 0.65);
-        carouselTarget = carouselPos;
-        carouselVel = carouselVel * 0.4 + (deltaPos / dtSec) * 0.6;
+        const worldPerPx = visibleWidthAtBoxDepth / Math.max(1, stageWidthPx);
+        const deltaWorld = dxPx * worldPerPx;
+        flowOffset = wrapFlowOffset(flowOffset + deltaWorld);
+        const instVel = clamp(
+          deltaWorld / dtSec,
+          -cfg.flowMaxInertiaWorldPerSec,
+          cfg.flowMaxInertiaWorldPerSec,
+        );
+        dragInertiaVel = dragInertiaVel * 0.45 + instVel * 0.55;
         downState.lx = ev.clientX;
         downState.lastMs = nowMs;
         return;
@@ -3416,12 +2562,7 @@ export function mountProjects3DScene(
       const nextBtn = hit.type === 'reading' ? hit.btnIdx : -1;
       if (nextBtn !== readingCard.hoveredBtn) {
         readingCard.hoveredBtn = nextBtn;
-        if (readingCard.style === 'simple') {
-          drawSimpleCardFace(readingCard);
-        }
-      }
-      if (downState && downState.pressedKeyIdx >= 0) {
-        readingCard.pressedBtn = nextBtn === downState.pressedKeyIdx ? downState.pressedKeyIdx : -1;
+        drawCardFace(readingCard);
       }
     }
 
@@ -3430,56 +2571,47 @@ export function mountProjects3DScene(
       const nextHov = c === hoveredFolder;
       if (c.tabHovered !== nextHov) {
         c.tabHovered = nextHov;
-        syncCardFocusVisual(c);
+        drawCardFace(c);
       }
     }
 
-    const centeredIdx = Math.round(carouselTarget);
-    for (const b of boxes) {
-      const nextBoxHov = hit.type === 'box' && hit.boxIndex === b.index && b.index === centeredIdx;
-      if (b.hovered !== nextBoxHov) {
-        b.hovered = nextBoxHov;
-        updateBoxFrontVisual(b);
-      }
-    }
+    setHoveredBoxIndex(state === 'shelf' && hit.type === 'box' ? hit.boxIndex : -1);
 
     if (hit.type === 'reading') {
-      canvas.style.cursor = hit.btnIdx >= 0 ? 'pointer' : 'default';
-    } else if (hit.type === 'folder' || hit.type === 'tray' || hit.type === 'box') {
-      canvas.style.cursor = 'pointer';
+      frontCanvas.style.cursor = hit.btnIdx >= 0 ? 'pointer' : 'default';
+    } else if (hit.type === 'folder' || hit.type === 'box') {
+      frontCanvas.style.cursor = 'pointer';
     } else {
-      canvas.style.cursor = 'default';
+      frontCanvas.style.cursor = 'default';
     }
   };
 
   const handlePointerUp = (ev: PointerEvent): void => {
     if (!downState || downState.pointerId !== ev.pointerId) return;
-    const wasDrag = isDraggingCarousel;
+    const wasDrag = isDraggingRow;
     const staleMs = performance.now() - downState.lastMs;
-    const startedKeyIdx = downState.pressedKeyIdx;
+    const wasTouch = downState.pointerType !== 'mouse';
     downState = null;
-    isDraggingCarousel = false;
-    if (readingCard) {
-      readingCard.pressedBtn = -1;
+    isDraggingRow = false;
+
+    if (wasTouch) {
+      isTouchingStage = false;
+      flowResumeAtMs = performance.now() + cfg.flowTouchResumeDelayMs;
     }
+
     try {
-      if (canvas.hasPointerCapture(ev.pointerId)) {
-        canvas.releasePointerCapture(ev.pointerId);
+      if (frontCanvas.hasPointerCapture(ev.pointerId)) {
+        frontCanvas.releasePointerCapture(ev.pointerId);
       }
     } catch {
       // ignore
     }
 
     if (wasDrag) {
-      canvas.style.cursor = 'default';
-      const inertiaOffset = staleMs < 85 ? clamp(carouselVel * 0.18, -1.1, 1.1) : 0;
-      carouselTarget = clamp(
-        Math.round(carouselPos + inertiaOffset),
-        0,
-        Math.max(0, boxes.length - 1),
-      );
-      carouselVel = 0;
-      syncControlsAndA11y();
+      frontCanvas.style.cursor = 'default';
+      if (staleMs >= 95) {
+        dragInertiaVel = 0;
+      }
       return;
     }
 
@@ -3487,9 +2619,8 @@ export function mountProjects3DScene(
 
     const hit = hitTest(ev.clientX, ev.clientY);
     if (hit.type === 'reading') {
-      if (hit.btnIdx >= 0 && (startedKeyIdx === -1 || startedKeyIdx === hit.btnIdx)) {
-        const links = getCardLinkSpecs(hit.card);
-        const btn = links[hit.btnIdx];
+      if (hit.btnIdx >= 0) {
+        const btn = hit.card.buttons[hit.btnIdx];
         if (btn) {
           window.open(btn.url, '_blank', 'noopener,noreferrer');
         }
@@ -3499,25 +2630,13 @@ export function mountProjects3DScene(
 
     if (hit.type === 'folder') {
       lastOpenerEl = projectA11yBtns.get(hit.card.project.id) ?? null;
-      requestOpenCard(hit.card, false);
-      return;
-    }
-
-    if (hit.type === 'tray') {
-      lastOpenerEl = null;
-      requestOpenCard(hit.card, true);
+      requestOpenCard(hit.card);
       return;
     }
 
     if (hit.type === 'box') {
-      const centeredIdx = Math.round(carouselTarget);
-      if (hit.boxIndex !== centeredIdx) {
-        carouselTarget = hit.boxIndex;
-        syncControlsAndA11y();
-      } else {
-        lastOpenerEl = boxA11yBtns[hit.boxIndex] ?? null;
-        requestSelectBox(hit.boxIndex);
-      }
+      lastOpenerEl = boxA11yBtns[hit.boxIndex] ?? null;
+      requestSelectBox(hit.boxIndex);
       return;
     }
 
@@ -3527,43 +2646,39 @@ export function mountProjects3DScene(
   };
 
   const handlePointerLeave = (): void => {
+    isPointerInsideCanvas = false;
+    isMouseInsideCanvas = false;
     ptrNorm.x = 0;
     ptrNorm.y = 0;
-    lastPointerMoveAtMs = -10000;
     clearHoverStates();
   };
 
-  canvas.addEventListener('pointerdown', handlePointerDown);
-  canvas.addEventListener('pointermove', handlePointerMove);
-  canvas.addEventListener('pointerup', handlePointerUp);
-  canvas.addEventListener('pointercancel', handlePointerUp);
-  canvas.addEventListener('pointerleave', handlePointerLeave);
+  frontCanvas.addEventListener('pointerdown', handlePointerDown);
+  frontCanvas.addEventListener('pointermove', handlePointerMove);
+  frontCanvas.addEventListener('pointerup', handlePointerUp);
+  frontCanvas.addEventListener('pointercancel', handlePointerUp);
+  frontCanvas.addEventListener('pointerleave', handlePointerLeave);
+
+  function nudgeRow(direction: -1 | 1): void {
+    if (!canFlow || state !== 'shelf' || revealProgress < cfg.revealInteractiveThreshold) return;
+    // direction = -1 (prev: shift boxes right -> +spacing), +1 (next: shift boxes left -> -spacing)
+    nudgeRemaining += direction === -1 ? rowSpacing : -rowSpacing;
+  }
 
   const handleBackClick = (ev: MouseEvent): void => {
     ev.stopPropagation();
     requestStepBack(true);
   };
-  const handleResetClick = (ev: MouseEvent): void => {
-    ev.stopPropagation();
-    beginReset();
-  };
   const handlePrevClick = (ev: MouseEvent): void => {
     ev.stopPropagation();
-    if (state === 'shelf' && revealProgress >= cfg.revealInteractiveThreshold) {
-      carouselTarget = Math.max(0, Math.round(carouselTarget) - 1);
-      syncControlsAndA11y();
-    }
+    nudgeRow(-1);
   };
   const handleNextClick = (ev: MouseEvent): void => {
     ev.stopPropagation();
-    if (state === 'shelf' && revealProgress >= cfg.revealInteractiveThreshold) {
-      carouselTarget = Math.min(boxes.length - 1, Math.round(carouselTarget) + 1);
-      syncControlsAndA11y();
-    }
+    nudgeRow(1);
   };
 
   backBtn.addEventListener('click', handleBackClick);
-  resetBtn.addEventListener('click', handleResetClick);
   prevBtn.addEventListener('click', handlePrevClick);
   nextBtn.addEventListener('click', handleNextClick);
 
@@ -3574,7 +2689,7 @@ export function mountProjects3DScene(
     if (!isNearViewport || revealProgress < cfg.revealInteractiveThreshold) return;
 
     if (ev.key === 'Escape') {
-      if (state !== 'shelf' && state !== 'deselecting' && state !== 'resetting') {
+      if (state !== 'shelf' && state !== 'deselecting') {
         ev.preventDefault();
         requestStepBack(true);
       }
@@ -3583,31 +2698,24 @@ export function mountProjects3DScene(
 
     const focusInStage = target !== null && stageEl.contains(target);
 
-    if (state === 'shelf' && selectedIndex === null && boxes.length > 1) {
+    if (state === 'shelf' && selectedIndex === null && canFlow) {
       if (ev.key === 'ArrowLeft') {
         if (focusInStage || isNearViewport) {
           ev.preventDefault();
-          carouselTarget = Math.max(0, Math.round(carouselTarget) - 1);
-          syncControlsAndA11y();
-          if (focusInStage && target?.classList.contains('projects-3d-a11y__btn')) {
-            boxA11yBtns[Math.round(carouselTarget)]?.focus({ preventScroll: true });
-          }
+          nudgeRow(-1);
         }
       } else if (ev.key === 'ArrowRight') {
         if (focusInStage || isNearViewport) {
           ev.preventDefault();
-          carouselTarget = Math.min(boxes.length - 1, Math.round(carouselTarget) + 1);
-          syncControlsAndA11y();
-          if (focusInStage && target?.classList.contains('projects-3d-a11y__btn')) {
-            boxA11yBtns[Math.round(carouselTarget)]?.focus({ preventScroll: true });
-          }
+          nudgeRow(1);
         }
       }
       return;
     }
 
     if (state === 'selected' && selectedIndex !== null) {
-      const inBox = boxes[selectedIndex]!.cards.filter((c) => c.location === 'box');
+      const box = boxes[selectedIndex];
+      const inBox = box?.cards ?? [];
       if (inBox.length === 0) return;
       if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
         const focusedCardIdx = inBox.findIndex(
@@ -3629,18 +2737,19 @@ export function mountProjects3DScene(
     }
 
     if ((state === 'reading' || state === 'opening') && readingCard && selectedIndex !== null) {
-      const inBox = boxes[selectedIndex]!.cards.filter((c) => c.location === 'box');
-      if (inBox.length === 0) return;
+      const box = boxes[selectedIndex];
+      const boxCards = box?.cards ?? [];
+      if (boxCards.length <= 1) return;
       if (ev.key === 'ArrowRight') {
         ev.preventDefault();
-        const next = inBox.find((c) => c.homeFolderIndex > readingCard!.homeFolderIndex) ?? inBox[0];
-        if (next) requestOpenCard(next, false);
+        const nextIdx = (readingCard.homeFolderIndex + 1) % boxCards.length;
+        const next = boxCards[nextIdx];
+        if (next && next !== readingCard) requestOpenCard(next);
       } else if (ev.key === 'ArrowLeft') {
         ev.preventDefault();
-        const prev =
-          [...inBox].reverse().find((c) => c.homeFolderIndex < readingCard!.homeFolderIndex) ??
-          inBox[inBox.length - 1];
-        if (prev) requestOpenCard(prev, false);
+        const prevIdx = (readingCard.homeFolderIndex - 1 + boxCards.length) % boxCards.length;
+        const prev = boxCards[prevIdx];
+        if (prev && prev !== readingCard) requestOpenCard(prev);
       }
     }
   };
@@ -3650,7 +2759,8 @@ export function mountProjects3DScene(
     ev.preventDefault();
     callbacks.onWebGLFallback();
   };
-  canvas.addEventListener('webglcontextlost', handleContextLost);
+  backCanvas.addEventListener('webglcontextlost', handleContextLost);
+  frontCanvas.addEventListener('webglcontextlost', handleContextLost);
 
   const handleVisibilityChange = (): void => {
     isTabHidden = document.hidden;
@@ -3667,7 +2777,7 @@ export function mountProjects3DScene(
   );
   visibilityObserver.observe(stageEl);
 
-  // D4.2: Observe Projects section visibility to cleanly restore shelf state when leaving (< 35%)
+  // S2.6: Leaving the section (< ~35% visible) returns open card and deselects box cleanly
   const leaveSectionTarget = stageEl.parentElement ?? stageEl;
   const leaveObserver = new IntersectionObserver(
     (entries) => {
@@ -3686,7 +2796,7 @@ export function mountProjects3DScene(
   leaveObserver.observe(leaveSectionTarget);
 
   const handleWindowScrollLeaveCheck = (): void => {
-    if (state === 'shelf' || state === 'resetting' || state === 'deselecting') return;
+    if (state === 'shelf' || state === 'deselecting') return;
     const rect = leaveSectionTarget.getBoundingClientRect();
     if (rect.height <= 0) return;
     const visTop = Math.max(0, rect.top);
@@ -3706,16 +2816,9 @@ export function mountProjects3DScene(
       paintBoxFrontWall(b.frontCanvas, b.groupData.category.label, b.hovered, b.focused);
       b.frontTex.needsUpdate = true;
     }
+    backCanvasDirty = true;
     for (const c of allCards) {
-      if (c.style === 'simple') {
-        drawSimpleCardFace(c, true);
-      } else {
-        paintLayeredScreen(c);
-        paintLayeredTab(c, true);
-        for (const k of c.keys) {
-          paintKeyCapLabel(k, k.lastHighlighted, true);
-        }
-      }
+      drawCardFace(c, true);
     }
   });
 
@@ -3735,34 +2838,42 @@ export function mountProjects3DScene(
   let shadowFrameCounter = 0;
   let lastShadowState: SceneState | null = null;
 
-  function renderSceneWithSelectiveBlur(): void {
-    const useBlur = blurAmount > 0.005 && blurFocusBoxIndex !== null;
-    syncBoxLayersForBlur(useBlur);
+  function renderBothCanvases(): void {
+    const isBackFrozen = selectedIndex !== null && state !== 'shelf' && state !== 'deselecting';
 
-    // Avoid redundant shadow-map rebuilds: never rebuild for the blurred background pass,
-    // and only update shadows on the sharp pass when lids/cards/boxes are actively moving or state changes.
-    let anyLidMoving = false;
-    for (let i = 0; i < boxes.length; i++) {
-      const b = boxes[i]!;
-      const isSelBox = selectedIndex === b.index && state !== 'shelf' && state !== 'deselecting' && state !== 'resetting';
-      const allowResetLid = state === 'resetting' && b.resetLidOpen;
-      const desired =
-        isSelBox || allowResetLid
-          ? b.lidTarget
-          : state === 'shelf' && (b.hovered || b.focused)
-            ? cfg.lidHoverRad
-            : 0;
-      if (Math.abs(desired - b.lidCurrent) > 0.008) {
-        anyLidMoving = true;
-        break;
+    // 1. Back canvas: non-selected boxes (cached on GPU once frozen & blurred during selection/reading!)
+    if (!isBackFrozen || backCanvasDirty) {
+      backRenderer.setClearColor(0x000000, 0);
+      backRenderer.render(backScene, camera);
+      backCanvasDirty = false;
+    }
+
+    // 2. Front canvas: selected box, its folders, reading card, pointer light & shadow map
+    let hasFrontContent = readingCard !== null;
+    if (!hasFrontContent) {
+      for (let i = 0; i < boxes.length; i++) {
+        if (boxes[i]!.inFrontScene) {
+          hasFrontContent = true;
+          break;
+        }
       }
     }
+
+    if (!hasFrontContent) {
+      if (!frontCanvasWasCleared) {
+        frontRenderer.setClearColor(0x000000, 0);
+        frontRenderer.clear(true, true, false);
+        frontCanvasWasCleared = true;
+      }
+      return;
+    }
+
+    frontCanvasWasCleared = false;
     const isTransitionState =
       state === 'selecting' ||
       state === 'opening' ||
-      state === 'throwing' ||
-      state === 'deselecting' ||
-      state === 'resetting';
+      state === 'returning' ||
+      state === 'deselecting';
     const stateChanged = state !== lastShadowState;
     lastShadowState = state;
     const shouldRefreshShadow =
@@ -3770,72 +2881,27 @@ export function mountProjects3DScene(
       stateChanged ||
       isTransitionState ||
       activeFlights.length > 0 ||
-      isDraggingCarousel ||
-      Math.abs(carouselTarget - carouselPos) > 0.004 ||
-      anyLidMoving;
+      (selectedIndex !== null &&
+        Math.abs((boxes[selectedIndex]?.lidTarget ?? 0) - (boxes[selectedIndex]?.lidCurrent ?? 0)) >
+          0.008);
     shadowFrameCounter += 1;
 
-    if (!useBlur) {
-      renderer.shadowMap.needsUpdate = shouldRefreshShadow;
-      camera.layers.set(0);
-      renderer.setRenderTarget(null);
-      renderer.setClearColor(0x000000, 0);
-      renderer.render(scene, camera);
-      return;
-    }
-
-    // Blur step matching ~4px Gaussian sigma at 1080p equivalent scaled to RT resolution
-    const radiusRtTexels =
-      blurAmount * cfg.unselectedBlurPx1080 * (stageHeightPx / 1080) * cfg.unselectedBlurTargetScale;
-
-    // Pass 1: Render unselected boxes (layer 1) onto transparent RT (no shadow-map rebuild)
-    renderer.shadowMap.needsUpdate = false;
-    camera.layers.set(1);
-    renderer.setRenderTarget(rtBlurScene);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, false);
-    renderer.render(scene, camera);
-
-    // Pass 2: Horizontal separable Gaussian blur (5 bilinear taps = exact 9-tap Gaussian)
-    (blurHMat.uniforms.uStep!.value as Vector2).set(radiusRtTexels / blurRtW, 0);
-    renderer.setRenderTarget(rtBlurH);
-    renderer.clear(true, false, false);
-    renderer.render(blurHScene, postCamera);
-
-    // Pass 3: Vertical separable Gaussian blur (5 bilinear taps = exact 9-tap Gaussian)
-    (blurVMat.uniforms.uStep!.value as Vector2).set(0, radiusRtTexels / blurRtH);
-    renderer.setRenderTarget(rtBlurV);
-    renderer.clear(true, false, false);
-    renderer.render(blurVScene, postCamera);
-
-    // Pass 4: Composite blurred unselected boxes under sharp layer (selected box, folders, cards, tray)
-    renderer.setRenderTarget(null);
-    renderer.setClearColor(0x000000, 0);
-    renderer.clear(true, true, false);
-    renderer.autoClear = false;
-    renderer.render(compositeScene, postCamera);
-    renderer.clearDepth();
-
-    renderer.shadowMap.needsUpdate = shouldRefreshShadow;
-    camera.layers.set(0);
-    renderer.render(scene, camera);
-    renderer.autoClear = true;
+    frontRenderer.shadowMap.needsUpdate = shouldRefreshShadow;
+    frontRenderer.setClearColor(0x000000, 0);
+    frontRenderer.render(frontScene, camera);
   }
 
-  // Single frame-rate independent update & render tick driven from shared gsap.ticker
-  // ZERO per-frame heap allocations inside this function.
+  // Single frame-rate independent update & render tick on shared gsap.ticker (ZERO per-frame allocations)
   const tickScene = (_time: number, deltaMs: number): void => {
-    if (isDestroyed || isTabHidden || fidelityInspectMode) return;
-    // Keep ticking off-screen ONLY while a leave-restore / reset / blur transition finishes cleanly
-    const hasPendingTransition =
-      state !== 'shelf' || activeFlights.length > 0 || blurAmount > 0.005;
+    if (isDestroyed || isTabHidden) return;
+    const hasPendingTransition = state !== 'shelf' || activeFlights.length > 0;
     if (!isNearViewport && !hasPendingTransition) return;
 
     const dt = Math.min(0.05, Math.max(0.001, deltaMs * 0.001));
     elapsedSec += dt;
     const nowMs = performance.now();
 
-    // Update active card flights
+    // Update active card exit/return flights
     for (let i = activeFlights.length - 1; i >= 0; i--) {
       const fl = activeFlights[i];
       if (!fl) continue;
@@ -3847,44 +2913,69 @@ export function mountProjects3DScene(
       }
     }
 
-    // Prototype carousel ease (~0.12 per 60fps frame, frame-rate independent)
-    const kCarousel = dampFactor(cfg.carouselEaseLambda, dt);
-    if (!isDraggingCarousel) {
-      carouselPos += (carouselTarget - carouselPos) * kCarousel;
-      if (Math.abs(carouselTarget - carouselPos) < 0.0005) {
-        carouselPos = carouselTarget;
+    // Update continuous horizontal flow (right-to-left at ~35px/s on screen, seamless loop)
+    // Pauses smoothly only when hovering a box (not empty section space), dragging, touching, or focused.
+    let rowDeltaOffset = 0;
+    if (canFlow) {
+      const shouldPauseFlow =
+        state !== 'shelf' ||
+        hoveredBoxIndex !== -1 ||
+        isTouchingStage ||
+        isFocusInStage ||
+        isDraggingRow ||
+        nowMs < flowResumeAtMs;
+      const targetFlow = shouldPauseFlow ? 0 : 1;
+      const flowLambda = targetFlow < flowFactor ? cfg.flowEaseStopLambda : cfg.flowEaseStartLambda;
+      flowFactor += (targetFlow - flowFactor) * dampFactor(flowLambda, dt);
+      if (Math.abs(targetFlow - flowFactor) < 0.002) {
+        flowFactor = targetFlow;
+      }
+
+      if (state === 'shelf' && !isDraggingRow) {
+        const worldPerPx = visibleWidthAtBoxDepth / Math.max(1, stageWidthPx);
+        const autoSpeedWorld = cfg.flowSpeedPxPerSec * worldPerPx * flowFactor;
+        let deltaOffset = -autoSpeedWorld * dt;
+
+        if (Math.abs(dragInertiaVel) > 0.01) {
+          deltaOffset += dragInertiaVel * dt;
+          dragInertiaVel *= Math.exp(-cfg.flowDragInertiaFriction * dt);
+          if (Math.abs(dragInertiaVel) < 0.015) dragInertiaVel = 0;
+        }
+
+        if (Math.abs(nudgeRemaining) > 0.001) {
+          const nudgeStep = nudgeRemaining * dampFactor(cfg.flowNudgeLambda, dt);
+          deltaOffset += nudgeStep;
+          nudgeRemaining -= nudgeStep;
+          if (Math.abs(nudgeRemaining) < 0.002) {
+            deltaOffset += nudgeRemaining;
+            nudgeRemaining = 0;
+          }
+        }
+
+        if (deltaOffset !== 0) {
+          rowDeltaOffset = deltaOffset;
+          flowOffset = wrapFlowOffset(flowOffset + deltaOffset);
+        }
       }
     }
 
-    const hasOpenBox =
-      selectedIndex !== null && state !== 'shelf' && state !== 'deselecting' && state !== 'resetting';
-    const isReadingMode = state === 'reading' || state === 'opening';
-    const kBox = kCarousel;
-    const kLidNormal = dampFactor(5.6, dt);
-    const kLidReset = dampFactor(18.0, dt);
-    const kFolder = dampFactor(8.2, dt);
+    const hasOpenBox = selectedIndex !== null && state !== 'shelf' && state !== 'deselecting';
+    const isReadingMode =
+      state === 'reading' || ((state === 'opening' || state === 'returning') && boxYieldForReading);
+    const kSelect = dampFactor(cfg.selectEaseLambda, dt);
+    const kLid = dampFactor(6.2, dt);
+    const kFolder = dampFactor(8.5, dt);
 
-    // Ease selective blur (~0.5s transition)
-    const targetBlur = hasOpenBox ? 1 : 0;
-    blurAmount += (targetBlur - blurAmount) * dampFactor(6.5, dt);
-    if (Math.abs(targetBlur - blurAmount) < 0.004) {
-      blurAmount = targetBlur;
-      if (blurAmount === 0 && !hasOpenBox) {
-        blurFocusBoxIndex = null;
-      }
-    }
-
-    const selectedBaseScale = cfg.focusScale * cfg.selectedZoomMultiplier;
-
-    // Update every category box & its in-box archive folders
+    // Update every category box & its in-box folders
     for (let bi = 0; bi < boxes.length; bi++) {
       const box = boxes[bi]!;
       const isSel = selectedIndex === box.index && hasOpenBox;
-      const d = box.index - carouselPos;
+      const rowX = getBoxWrappedX(box.index);
+      const d = rowSpacing > 0 ? rowX / rowSpacing : 0;
       const absD = Math.abs(d);
-      const ad = Math.min(1, absD);
+      const falloff = clamp(absD / 1.5, 0, 1);
 
-      const parallaxDelay = Math.min(0.2, absD * 0.075);
+      const parallaxDelay = Math.min(0.2, absD * 0.07);
       const localRev = clamp(
         (revealProgress - parallaxDelay) / Math.max(0.2, 1 - parallaxDelay),
         0,
@@ -3892,278 +2983,277 @@ export function mountProjects3DScene(
       );
       const revEased = easeOutCubic(localRev);
       const revealOffsetY = -(1 - revEased) * cfg.revealTravelY;
-      const revealOpMult = lerp(cfg.revealMinOpacity, 1, revEased);
-
-      let tx: number;
-      let ty: number;
-      let tz: number;
-      let rx: number;
-      let ry: number;
-      let ts: number;
-      let targetOp: number;
 
       if (isSel) {
-        tx = 0;
-        ty =
-          dynamicCarouselBaseY +
+        const tx = isReadingMode ? selectedReadingBoxX : 0;
+        const ty =
+          dynamicRowBaseY +
           (isReadingMode ? cfg.selectedReadingYOffset : cfg.selectedYOffset) +
           revealOffsetY;
-        tz = isReadingMode ? cfg.selectedReadingZ : cfg.selectedZ;
-        rx = cfg.selectedRotX;
-        ry = 0;
-        ts = isReadingMode ? selectedBaseScale * 0.92 : selectedBaseScale;
-        targetOp = isReadingMode ? 0.78 : 1;
-      } else {
-        const spread = hasOpenBox ? cfg.unselectedSpreadMultiplier : 1;
+        const tz = isReadingMode ? cfg.selectedReadingZ : cfg.selectedZ;
+        const rx = cfg.selectedRotX;
+        const ry = isReadingMode ? selectedReadingBoxRotY : 0;
+        const ts = isReadingMode ? box.selectedTargetScale * 0.96 : box.selectedTargetScale;
+
+        box.root.position.x += (tx - box.root.position.x) * kSelect;
+        box.root.position.y += (ty - box.root.position.y) * kSelect;
+        box.root.position.z += (tz - box.root.position.z) * kSelect;
+        box.root.rotation.x += (rx - box.root.rotation.x) * kSelect;
+        box.root.rotation.y += (ry - box.root.rotation.y) * kSelect;
+        box.root.scale.setScalar(box.root.scale.x + (ts - box.root.scale.x) * kSelect);
+
+        const targetOp = 1;
+        box.opacity += (targetOp - box.opacity) * kSelect;
+        setBoxOpacity(box, box.opacity);
+      } else if (!hasOpenBox) {
+        // Non-selected boxes keep their exact flowing row positions (and stay stationary while another box is selected)
         const bob = Math.sin(elapsedSec * 0.72 + box.phase) * cfg.idleBobAmp;
-        tx = d * dynamicCarouselSpacing * spread;
-        ty = dynamicCarouselBaseY + bob + revealOffsetY;
-        tz =
-          -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep - (hasOpenBox ? 0.85 : 0);
-        rx = 0.08 + Math.sin(elapsedSec * 0.58 + box.phase) * 0.015;
-        ry = clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp);
-        const shelfScale = lerp(cfg.focusScale, cfg.sideScaleMin, ad);
-        ts = hasOpenBox ? shelfScale * cfg.unselectedBlurScale : shelfScale;
-        // NO fade-out beyond |d| > 2.15 — boxes simply continue smoothly off-screen
-        targetOp = hasOpenBox ? cfg.unselectedBlurOpacity : lerp(1, cfg.sideOpacityMin, ad);
+        const tx = rowX;
+        const ty = dynamicRowBaseY + bob + revealOffsetY;
+        const tz = -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep;
+        const rx = 0.08 + Math.sin(elapsedSec * 0.58 + box.phase) * 0.015;
+        const ry = clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp);
+        const ts = lerp(cfg.centerScale, cfg.sideScaleMin, falloff);
+
+        if (box.returningToRow) {
+          box.root.position.x += (tx - box.root.position.x) * kSelect;
+          box.root.position.y += (ty - box.root.position.y) * kSelect;
+          box.root.position.z += (tz - box.root.position.z) * kSelect;
+          box.root.rotation.x += (rx - box.root.rotation.x) * kSelect;
+          box.root.rotation.y += (ry - box.root.rotation.y) * kSelect;
+          box.root.scale.setScalar(box.root.scale.x + (ts - box.root.scale.x) * kSelect);
+        } else {
+          // Direct row placement prevents cross-screen lerp when wrapping across ±L/2
+          box.root.position.set(tx, ty, tz);
+          box.root.rotation.set(rx, ry, 0);
+          box.root.scale.setScalar(ts);
+        }
+
+        // Smooth fade right near the off-screen wrap seam (±0.47..0.50 L) so wrap is invisible
+        let wrapOp = 1;
+        if (canFlow && loopLength > 0) {
+          const edgeRatio = Math.abs(rowX) / (loopLength * 0.5);
+          if (edgeRatio > 0.92) {
+            wrapOp = clamp((1 - edgeRatio) / 0.08, 0, 1);
+          }
+        }
+        box.opacity = wrapOp;
+        setBoxOpacity(box, wrapOp);
       }
 
-      box.root.position.x += (tx - box.root.position.x) * kBox;
-      box.root.position.y += (ty - box.root.position.y) * kBox;
-      box.root.position.z += (tz - box.root.position.z) * kBox;
-      box.root.rotation.x += (rx - box.root.rotation.x) * kBox;
-      box.root.rotation.y += (ry - box.root.rotation.y) * kBox;
-      box.root.scale.setScalar(box.root.scale.x + (ts - box.root.scale.x) * kBox);
-
-      const allowResetLid = state === 'resetting' && box.resetLidOpen;
-      const desiredLid =
-        isSel || allowResetLid
-          ? box.lidTarget
-          : state === 'shelf' && (box.hovered || box.focused)
-            ? cfg.lidHoverRad
-            : 0;
-      const kLid = box.resetFastLid ? kLidReset : kLidNormal;
+      const desiredLid = isSel
+        ? box.lidTarget
+        : state === 'shelf' && (box.hovered || box.focused)
+          ? cfg.lidHoverRad
+          : 0;
+      if (!isSel && Math.abs(desiredLid - box.lidCurrent) > 0.003) {
+        backCanvasDirty = true;
+      }
       box.lidCurrent += (desiredLid - box.lidCurrent) * kLid;
       box.hinge.rotation.x = box.lidCurrent;
       box.lidUnderMesh.visible = box.lidCurrent < -0.05;
 
-      const finalOp = targetOp * revealOpMult;
-      box.opacity += (finalOp - box.opacity) * kBox;
-      setBoxOpacity(box, box.opacity);
+      // Update staggered archive folders inside the selected/closing box
+      if (isSel || box.lidCurrent < -0.02) {
+        const totalCards = box.cards.length;
+        const closingGap = gapClosedCard !== null && gapClosedCard.homeBoxIndex === box.index;
+        const slotCount = closingGap ? Math.max(1, totalCards - 1) : totalCards;
 
-      // Update tightly packed archive folders inside the box (skip while closed & invisible or resetting)
-      if (!allowResetLid && (isSel || box.lidCurrent < -0.02)) {
-        scratchInBoxCards.length = 0;
-        for (let ci = 0; ci < box.cards.length; ci++) {
-          const c = box.cards[ci]!;
-          if (c.location === 'box' && !c.busy) {
-            scratchInBoxCards.push(c);
-          }
-        }
-        const count = scratchInBoxCards.length;
-        const maxDepthSpan = Math.max(0.24, BD - 0.44);
-        const stepZ = count <= 1 ? 0 : Math.min(ACTIVE_FOLDER_STEP_Z, maxDepthSpan / (count - 1));
-        const frontZ = BD * 0.5 - 0.24;
+        let compactRank = 0;
+        for (let ci = 0; ci < totalCards; ci++) {
+          const card = box.cards[ci]!;
+          if (card === gapClosedCard) continue;
 
-        for (let rank = 0; rank < count; rank++) {
-          const card = scratchInBoxCards[rank]!;
-          const shouldRise = isSel && nowMs >= box.openAtMs + rank * cfg.folderRiseStaggerMs;
+          const effectiveRank = closingGap ? compactRank : card.homeFolderIndex;
+          compactRank += 1;
+
+          if (card.location !== 'box' || card.busy) continue;
+
+          const shouldRise = isSel && nowMs >= box.openAtMs + effectiveRank * cfg.folderRiseStaggerMs;
           const hoverExtra =
             shouldRise && (card.tabHovered || card.tabFocused) ? cfg.folderHoverLift : 0;
-          const peekY = shouldRise
-            ? BH * 0.5 - CH * 0.5 + ACTIVE_FOLDER_PEEK + rank * ACTIVE_FOLDER_STEP_Y + hoverExtra
-            : -0.02;
-          const slotZ = frontZ - rank * stepZ;
 
+          computeSlotLocalPos(effectiveRank, slotCount, shouldRise, hoverExtra, tmpSlotPos);
           if (shouldRise) {
             card.root.visible = true;
           }
 
-          card.root.position.x += (0 - card.root.position.x) * kFolder;
-          card.root.position.y += (peekY - card.root.position.y) * kFolder;
-          card.root.position.z += (slotZ - card.root.position.z) * kFolder;
-          card.root.quaternion.slerp(identityQuat, kFolder);
+          card.root.position.x += (tmpSlotPos.x - card.root.position.x) * kFolder;
+          card.root.position.y += (tmpSlotPos.y - card.root.position.y) * kFolder;
+          card.root.position.z += (tmpSlotPos.z - card.root.position.z) * kFolder;
+          card.root.quaternion.slerp(slotRestQuat, kFolder);
           card.root.scale.setScalar(card.root.scale.x + (1 - card.root.scale.x) * kFolder);
         }
       }
     }
 
-    // Active reading card pose (supports BOTH 'simple' living 3D pose and 'layered' parallax + stillness)
+    // Re-check box hover when boxes glide underneath a stationary cursor on the shelf
+    if (
+      state === 'shelf' &&
+      canHover &&
+      isMouseInsideCanvas &&
+      !isDraggingRow &&
+      revealProgress >= cfg.revealInteractiveThreshold &&
+      Math.abs(rowDeltaOffset) > 0.0001
+    ) {
+      const nextBoxIdx = raycastBoxesFromCurrentNdc();
+      if (nextBoxIdx !== hoveredBoxIndex) {
+        setHoveredBoxIndex(nextBoxIdx);
+        frontCanvas.style.cursor = nextBoxIdx !== -1 ? 'pointer' : 'default';
+      }
+    }
+
+    // Active reading card living pose (angled rest, pointer tilt <= 0.28 yaw / 0.2 pitch, idle breathing, pointer light)
     if (readingCard && !readingCard.busy && state === 'reading') {
-      const kTilt = dampFactor(6.0, dt);
-      const targetTiltX = canHover ? ptrNorm.y * cfg.readMaxTiltPitchRad : 0;
-      const targetTiltY = canHover ? ptrNorm.x * cfg.readMaxTiltYawRad : 0;
+      const kTilt = dampFactor(6.5, dt);
+      const pointerActive = canHover && isPointerInsideCanvas;
+      const targetTiltX = pointerActive ? ptrNorm.y * cfg.readMaxTiltPitchRad : 0;
+      const targetTiltY = pointerActive ? ptrNorm.x * cfg.readMaxTiltYawRad : 0;
       tilt.x += (targetTiltX - tilt.x) * kTilt;
       tilt.y += (targetTiltY - tilt.y) * kTilt;
 
-      if (readingCard.style === 'simple') {
-        const breathPitch = Math.sin(elapsedSec * 0.8) * cfg.readSimpleBreathPitchAmp;
-        const breathYaw = Math.cos(elapsedSec * 0.65) * cfg.readSimpleBreathYawAmp;
-        const breathPosY = Math.sin(elapsedSec * 0.9) * cfg.readSimpleBreathPosAmp;
+      const breathPitch = Math.sin(elapsedSec * 0.8) * cfg.readBreathPitchAmp;
+      const breathYaw = Math.cos(elapsedSec * 0.65) * cfg.readBreathYawAmp;
+      const breathPosY = Math.sin(elapsedSec * 0.9) * cfg.readBreathPosAmp;
 
-        tmpEuler.set(
-          cfg.readSimpleRestPitchRad + tilt.x + breathPitch,
-          cfg.readSimpleRestYawRad + tilt.y + breathYaw,
-          0,
-        );
-        tmpQuat2.setFromEuler(tmpEuler);
-        tmpQuat.copy(readQuat).multiply(tmpQuat2);
+      tmpEuler.set(
+        cfg.readRestPitchRad + tilt.x + breathPitch,
+        cfg.readRestYawRad + tilt.y + breathYaw,
+        0,
+      );
+      tmpQuat2.setFromEuler(tmpEuler);
+      tmpQuat.copy(readQuat).multiply(tmpQuat2);
 
-        const kRead = dampFactor(8.5, dt);
-        readingCard.root.quaternion.slerp(tmpQuat, kRead);
-        tmpVec.set(readPos.x, readPos.y + breathPosY, readPos.z);
-        readingCard.root.position.lerp(tmpVec, kRead);
-        readingCard.root.scale.setScalar(
-          readingCard.root.scale.x + (dynamicReadScale - readingCard.root.scale.x) * kRead,
-        );
-      } else {
-        const pointerActive =
-          canHover &&
-          (nowMs - lastPointerMoveAtMs < cfg.readIdleSettleSec * 1000 ||
-            Math.abs(ptrNorm.x) > 0.02 ||
-            Math.abs(ptrNorm.y) > 0.02);
-        const targetMotion = pointerActive ? 1 : 0;
-        readingMotionFactor += (targetMotion - readingMotionFactor) * dampFactor(3.8, dt);
-        if (readingMotionFactor < 0.002) readingMotionFactor = 0;
+      const kRead = dampFactor(8.5, dt);
+      readingCard.root.quaternion.slerp(tmpQuat, kRead);
+      tmpVec.set(readPos.x, readPos.y + breathPosY, readPos.z);
+      readingCard.root.position.lerp(tmpVec, kRead);
+      readingCard.root.scale.setScalar(
+        readingCard.root.scale.x + (dynamicReadScale - readingCard.root.scale.x) * kRead,
+      );
 
-        const breathPitch = Math.sin(elapsedSec * 0.75) * cfg.readBreathPitchAmp * readingMotionFactor;
-        const breathYaw = Math.cos(elapsedSec * 0.6) * cfg.readBreathYawAmp * readingMotionFactor;
-        const breathPosY = Math.sin(elapsedSec * 0.85) * cfg.readBreathPosAmp * readingMotionFactor;
-
-        tmpEuler.set(
-          cfg.readRestPitchRad + tilt.x + breathPitch,
-          cfg.readRestYawRad + tilt.y + breathYaw,
-          0,
-        );
-        tmpQuat2.setFromEuler(tmpEuler);
-        tmpQuat.copy(readQuat).multiply(tmpQuat2);
-
-        const kRead = dampFactor(8.5, dt);
-        readingCard.root.quaternion.slerp(tmpQuat, kRead);
-        tmpVec.set(readPos.x, readPos.y + breathPosY, readPos.z);
-        readingCard.root.position.lerp(tmpVec, kRead);
-        readingCard.root.scale.setScalar(
-          readingCard.root.scale.x + (dynamicReadScale - readingCard.root.scale.x) * kRead,
-        );
-
-        const tiltMag = Math.abs(tilt.x) + Math.abs(tilt.y);
-        readingCard.tabGroup?.position.set(
-          tilt.y * 0.088,
-          readingCard.tabBaseY - tilt.x * 0.068,
-          readingCard.tabBaseZ + tiltMag * 0.012,
-        );
-        readingCard.tabShadowMesh?.position.set(
-          -tilt.y * 0.048,
-          readingCard.tabBaseY - 0.032 + tilt.x * 0.038,
-          SCREEN_RECESS_Z + 0.0015,
-        );
-        readingCard.screenGroup?.position.set(
-          -tilt.y * 0.016,
-          tilt.x * 0.012,
-          SCREEN_RECESS_Z,
-        );
-
-        if (readingCard.sheenMesh) {
-          readingCard.sheenMesh.visible = true;
-          sheenTex.offset.x = tilt.y * 0.55;
-          sheenTex.offset.y = -tilt.x * 0.3;
-          sharedSheenMat.opacity = 0.09 + Math.min(0.24, tiltMag * 0.5);
-        }
-
-        const activeBtn =
-          readingCard.hoveredBtn >= 0 ? readingCard.hoveredBtn : readingCard.focusedBtn;
-        const kKey = dampFactor(16.0, dt);
-        for (let ki = 0; ki < readingCard.keys.length; ki++) {
-          const keyRt = readingCard.keys[ki]!;
-          const isHighlighted = activeBtn === ki;
-          const isPressed = readingCard.pressedBtn === ki;
-
-          keyRt.hoverAmount += ((isHighlighted ? 1 : 0) - keyRt.hoverAmount) * kKey;
-          keyRt.pressAmount += ((isPressed ? 1 : 0) - keyRt.pressAmount) * kKey;
-
-          const zLift = keyRt.hoverAmount * 0.004 - keyRt.pressAmount * cfg.cardKeyPressDepth;
-          keyRt.group.position.set(
-            keyRt.baseX + tilt.y * 0.048,
-            keyRt.baseY - tilt.x * 0.038,
-            keyRt.baseZ + zLift,
-          );
-
-          const isLive = keyRt.spec.kind === 'live';
-          keyRt.bodyMat.emissiveIntensity = isLive
-            ? lerp(0.08, 0.42, keyRt.hoverAmount)
-            : lerp(0.0, 0.24, keyRt.hoverAmount);
-          if (!isLive) {
-            keyRt.rimMat.color.copy(isHighlighted ? COLOR_KEY_RIM_REPO_HOVER : COLOR_KEY_RIM_REPO);
-            keyRt.rimMat.opacity = lerp(0.72, 0.98, keyRt.hoverAmount);
-          } else {
-            keyRt.rimMat.opacity = lerp(0.9, 1.0, keyRt.hoverAmount);
-          }
-          paintKeyCapLabel(keyRt, isHighlighted);
-        }
-      }
-
-      const targetLightIntensity = isLayered ? 1.55 : 1.15;
-      pointerLight.intensity += (targetLightIntensity - pointerLight.intensity) * dampFactor(6, dt);
+      pointerLight.intensity += (1.25 - pointerLight.intensity) * dampFactor(6, dt);
       pointerLight.position.set(
-        readPos.x + (canHover ? ptrNorm.x * 2.4 : 0.6),
-        readPos.y - (canHover ? ptrNorm.y * 1.5 : 0) + 0.8,
+        readPos.x + (pointerActive ? ptrNorm.x * 2.4 : 0.6),
+        readPos.y - (pointerActive ? ptrNorm.y * 1.5 : 0) + 0.8,
         readPos.z + 2.2,
       );
     } else {
       pointerLight.intensity += (0 - pointerLight.intensity) * dampFactor(6, dt);
     }
 
-    // Tray visibility fade
-    const showTray =
-      state !== 'resetting' &&
-      (selectedIndex !== null || trayCards.length > 0 || readingCard !== null || state === 'throwing');
-    const targetTrayOp = showTray ? 1 : 0;
-    trayOpacity += (targetTrayOp - trayOpacity) * dampFactor(6, dt);
-    if (Math.abs(targetTrayOp - trayOpacity) < 0.005) trayOpacity = targetTrayOp;
-    trayGroup.visible = trayOpacity > 0.01;
-    trayTopMat.opacity = trayOpacity;
-    traySideMat.opacity = trayOpacity;
-    trayEdgeMat.opacity = trayOpacity * 0.78;
-
-    renderSceneWithSelectiveBlur();
+    renderBothCanvases();
   };
 
   gsap.ticker.add(tickScene);
 
-  // Initial layout, snap boxes to exact index-0 positions & first render
+  // Initial layout, snap boxes to exact initial row positions & first render
   computeCameraAndLayout();
   for (let i = 0; i < boxes.length; i++) {
     const b = boxes[i]!;
-    const d = i - carouselPos;
-    const ad = Math.min(1, Math.abs(d));
+    const rowX = getBoxWrappedX(i);
+    const d = rowSpacing > 0 ? rowX / rowSpacing : 0;
+    const absD = Math.abs(d);
+    const falloff = clamp(absD / 1.5, 0, 1);
     b.root.position.set(
-      d * dynamicCarouselSpacing,
-      dynamicCarouselBaseY,
-      -Math.min(cfg.sideDepthMax, Math.abs(d)) * cfg.sideDepthPerStep,
+      rowX,
+      dynamicRowBaseY,
+      -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep,
     );
     b.root.rotation.set(0.08, clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp), 0);
-    b.root.scale.setScalar(lerp(cfg.focusScale, cfg.sideScaleMin, ad));
+    b.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff));
   }
   syncControlsAndA11y();
-  renderSceneWithSelectiveBlur();
+  renderBothCanvases();
 
   // Read-only test & identity verification handle (non-global, scoped on stageEl)
   const debugHandle = {
     getState: () => state,
-    getCardStyle: () => cardStyle,
-    getBlurAmount: () => Number(blurAmount.toFixed(3)),
-    getCarouselPos: () => ({ target: carouselTarget, pos: carouselPos }),
     getBoxCount: () => boxes.length,
-    getLayoutMetrics: () => ({
-      spacing: dynamicCarouselSpacing,
-      carouselBaseY: dynamicCarouselBaseY,
-      readScale: dynamicReadScale,
-      trayGroupScale: dynamicTrayGroupScale,
-      stageW: stageWidthPx,
-      stageH: stageHeightPx,
+    getSelectedIndex: () => selectedIndex,
+    getFlowState: () => ({
+      canFlow,
+      flowOffset: Number(flowOffset.toFixed(4)),
+      flowFactor: Number(flowFactor.toFixed(3)),
+      loopLength: Number(loopLength.toFixed(3)),
+      spacing: Number(rowSpacing.toFixed(3)),
+      visibleWidth: Number(visibleWidthAtBoxDepth.toFixed(3)),
+      hoveredBoxIndex,
+      blurred: backCanvas.classList.contains('projects-3d-canvas--blurred'),
     }),
+    getFrontSceneInfo: () => {
+      const boxIndicesInFront = boxes.filter((b) => b.root.parent === frontScene).map((b) => b.index);
+      const cardIdsInFront = allCards
+        .filter((c) => c.root.parent === frontScene)
+        .map((c) => c.project.id);
+      return {
+        boxIndicesInFront,
+        cardIdsInFront,
+        frontSceneDirectChildren: frontScene.children.length, // 4 lights + selectedBox + optional readingCard
+        backSceneBoxIndices: boxes.filter((b) => b.root.parent === backScene).map((b) => b.index),
+      };
+    },
+    getCardDebug: (id: string) => {
+      const card = cardsById.get(id);
+      if (!card) return null;
+      const homeBox = boxes[card.homeBoxIndex]!;
+      homeBox.root.updateMatrixWorld(true);
+      card.root.updateMatrixWorld(true);
+      const isRisen = selectedIndex === card.homeBoxIndex && state !== 'shelf' && state !== 'deselecting';
+      const expectedLocal = computeSlotLocalPos(
+        card.homeFolderIndex,
+        homeBox.cards.length,
+        isRisen,
+        0,
+        new Vector3(),
+      );
+      const expectedWorld = expectedLocal.clone().applyMatrix4(homeBox.root.matrixWorld);
+      const actualWorld = card.root.getWorldPosition(new Vector3());
+      const worldErr = actualWorld.distanceTo(expectedWorld);
+      return {
+        mesh: card.root,
+        id: card.project.id,
+        title: card.project.title,
+        location: card.location,
+        visible: card.root.visible,
+        parentIsBoxRoot: card.root.parent === homeBox.root,
+        parentIsFrontScene: card.root.parent === frontScene,
+        localPos: {
+          x: Number(card.root.position.x.toFixed(4)),
+          y: Number(card.root.position.y.toFixed(4)),
+          z: Number(card.root.position.z.toFixed(4)),
+        },
+        expectedLocalPos: {
+          x: Number(expectedLocal.x.toFixed(4)),
+          y: Number(expectedLocal.y.toFixed(4)),
+          z: Number(expectedLocal.z.toFixed(4)),
+        },
+        slotWorldError: Number(worldErr.toFixed(5)),
+        scale: Number(card.root.scale.x.toFixed(4)),
+      };
+    },
+    getAllCardMeshes: () =>
+      allCards.map((c) => ({
+        mesh: c.root,
+        id: c.project.id,
+        title: c.project.title,
+        location: c.location,
+        homeBoxIndex: c.homeBoxIndex,
+        parentIsBoxRoot: c.root.parent === boxes[c.homeBoxIndex]!.root,
+      })),
+    getReadingCard: () =>
+      readingCard
+        ? {
+            mesh: readingCard.root,
+            id: readingCard.project.id,
+            title: readingCard.project.title,
+            dimensions: readingCard.baseDimensions,
+            scale: readingCard.root.scale.x,
+            buttons: readingCard.buttons.map((b) => ({ label: b.label, url: b.url, kind: b.kind })),
+          }
+        : null,
     getProjectedBounds: () => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = frontCanvas.getBoundingClientRect();
       const projectBox = (obj: Object3D, w: number, h: number, d: number) => {
         obj.updateMatrixWorld(true);
         const hw = w * 0.5;
@@ -4200,82 +3290,39 @@ export function mountProjects3DScene(
         boxes: boxes.map((b) => ({
           index: b.index,
           label: b.groupData.category.label,
-          visible: b.root.visible,
-          opacity: Number(b.opacity.toFixed(2)),
-          layer: b.currentLayer,
+          inFrontScene: b.inFrontScene,
           lidRad: Number(b.lidCurrent.toFixed(3)),
           bounds: projectBox(b.root, BW, BH, BD),
         })),
         readingCard: readingCard
           ? {
               id: readingCard.project.id,
-              bounds: projectBox(readingCard.root, CW, CH, ACTIVE_CARD_T),
+              bounds: projectBox(readingCard.root, CW, CH, CT),
             }
           : null,
-        tray: {
-          visible: trayGroup.visible,
-          bounds: projectBox(trayGroup, cfg.trayW, cfg.trayH + cfg.trayLipH, cfg.trayD),
-        },
       };
-    },
-    getReadingCard: () =>
-      readingCard
-        ? {
-            mesh: readingCard.root,
-            id: readingCard.project.id,
-            title: readingCard.project.title,
-            dimensions: readingCard.baseDimensions,
-            scale: readingCard.root.scale.x,
-            buttons: getCardLinkSpecs(readingCard),
-          }
-        : null,
-    getTrayCards: () =>
-      trayCards.map((c) => ({
-        mesh: c.root,
-        id: c.project.id,
-        title: c.project.title,
-        dimensions: c.baseDimensions,
-        localY: c.root.position.y,
-        scale: c.root.scale.x,
-      })),
-    getAllCardMeshes: () =>
-      allCards.map((c) => ({
-        mesh: c.root,
-        id: c.project.id,
-        title: c.project.title,
-        location: c.location,
-        dimensions: c.baseDimensions,
-      })),
-    focusBox: (index: number) => {
-      carouselTarget = clamp(index, 0, Math.max(0, boxes.length - 1));
-      syncControlsAndA11y();
     },
     selectBox: (index: number) => requestSelectBox(index),
     openProjectById: (id: string) => {
       const card = cardsById.get(id);
-      if (card) requestOpenCard(card, card.location === 'tray');
+      if (card) requestOpenCard(card);
     },
     stepBack: () => requestStepBack(false),
-    reset: () => beginReset(),
+    nudge: (dir: -1 | 1) => nudgeRow(dir),
+    setHoverBox: (index: number | null) => {
+      setHoveredBoxIndex(index === null ? -1 : index);
+    },
     setPointerNorm: (nx: number, ny: number) => {
       canHover = true;
+      isPointerInsideCanvas = Math.abs(nx) > 0.001 || Math.abs(ny) > 0.001;
       ptrNorm.x = clamp(nx, -1, 1);
       ptrNorm.y = clamp(ny, -1, 1);
-      lastPointerMoveAtMs =
-        Math.abs(nx) > 0.01 || Math.abs(ny) > 0.01 ? performance.now() : -10000;
     },
     setButtonHover: (idx: number) => {
       if (readingCard) {
         readingCard.hoveredBtn = idx;
-        if (readingCard.style === 'simple') {
-          drawSimpleCardFace(readingCard, true);
-          renderSceneWithSelectiveBlur();
-        }
-      }
-    },
-    setButtonPress: (idx: number) => {
-      if (readingCard) {
-        readingCard.pressedBtn = idx;
+        drawCardFace(readingCard, true);
+        renderBothCanvases();
       }
     },
   };
@@ -4298,21 +3345,22 @@ export function mountProjects3DScene(
     destroy(): void {
       isDestroyed = true;
       clearStateTimer();
-      clearResetTimers();
       activeFlights.length = 0;
       gsap.ticker.remove(tickScene);
       visibilityObserver.disconnect();
       leaveObserver.disconnect();
       window.removeEventListener('scroll', handleWindowScrollLeaveCheck);
 
-      canvas.removeEventListener('pointerdown', handlePointerDown);
-      canvas.removeEventListener('pointermove', handlePointerMove);
-      canvas.removeEventListener('pointerup', handlePointerUp);
-      canvas.removeEventListener('pointercancel', handlePointerUp);
-      canvas.removeEventListener('pointerleave', handlePointerLeave);
-      canvas.removeEventListener('webglcontextlost', handleContextLost);
+      stageEl.removeEventListener('focusin', handleStageFocusIn);
+      stageEl.removeEventListener('focusout', handleStageFocusOut);
+      frontCanvas.removeEventListener('pointerdown', handlePointerDown);
+      frontCanvas.removeEventListener('pointermove', handlePointerMove);
+      frontCanvas.removeEventListener('pointerup', handlePointerUp);
+      frontCanvas.removeEventListener('pointercancel', handlePointerUp);
+      frontCanvas.removeEventListener('pointerleave', handlePointerLeave);
+      backCanvas.removeEventListener('webglcontextlost', handleContextLost);
+      frontCanvas.removeEventListener('webglcontextlost', handleContextLost);
       backBtn.removeEventListener('click', handleBackClick);
-      resetBtn.removeEventListener('click', handleResetClick);
       prevBtn.removeEventListener('click', handlePrevClick);
       nextBtn.removeEventListener('click', handleNextClick);
       document.removeEventListener('keydown', handleKeyDown);
@@ -4323,15 +3371,15 @@ export function mountProjects3DScene(
       }
       disposables.length = 0;
 
-      renderer.dispose();
+      backRenderer.dispose();
+      frontRenderer.dispose();
       Reflect.deleteProperty(stageEl, '__projects3d');
 
-      canvas.remove();
+      backCanvas.remove();
+      frontCanvas.remove();
       backBtn.remove();
-      resetBtn.remove();
       prevBtn.remove();
       nextBtn.remove();
-      dotsWrap.remove();
       a11yLayer.remove();
     },
   };

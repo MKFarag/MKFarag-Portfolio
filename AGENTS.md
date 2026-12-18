@@ -4,8 +4,7 @@ Read docs/PROJECT_CONTEXT.md first. Update it at the end of every task.
 
 ## Standing rules
 
-- **GIT RULE (absolute, applies to every task from now on):** You must NEVER run any git command that changes state: no `git add`, `commit`, `push`, `pull`, `fetch`, `checkout`, `switch`, `merge`, `rebase`, `reset`, `stash`, `tag` or branch changes, and no GitHub (`gh`) or Vercel (`vercel`) CLI commands. Only read-only commands are allowed (`git status`, `git diff`, `git log`). The owner handles commits and pushes himself, because every push triggers a live deployment.
-- **NO PUSH RULE (absolute):** NEVER run `git push` (or any command that publishes to GitHub/Vercel) unless the owner explicitly says so **in the current conversation** (e.g. "push now"). A past permission never carries over to later tasks. If unsure, ask first. Prefer telling the owner the commands to run himself.
+- **NO PUSH / GIT WRITE RULE (absolute):** NEVER run `git add`, `git commit`, `git push`, or any other state-changing git / GitHub (`gh`) / Vercel (`vercel`) command unless the owner explicitly asks you to in **the current conversation** (e.g., "push", "push now"). A past permission never carries over to later tasks. When not asked, only read-only git commands (`git status`, `git diff`, `git log`) are allowed. Every push triggers a live deployment, so if unsure, ask first.
 
 ## Testimonials intake rule
 Trigger: whenever I send a message that contains what someone said about me, or that mentions a file (Google Sheet/CSV export, text file, screenshot) containing such feedback.

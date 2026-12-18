@@ -31,10 +31,10 @@ npm run preview        # serves dist/ locally
 | File | Purpose |
 |---|---|
 | `src/content.ts` | Single source of truth for all UI copy, navigation, skills, education strip, outro lines, and contact form strings |
-| `src/projects.ts` | Shared projects & categories data (`{ id, category, title, description, links: { repo?, live? } }`); categories auto-hide when empty |
+| `src/projects.ts` | Shared projects & categories data (`{ id, category, title, description, stack, links: { repo?, live? } }`); categories auto-hide when empty |
 | `src/config.ts` | All visual, timing, reveal, particle, 3D scene/deck, skill sphere, coverflow, and contact form tunables |
-| `src/testimonials.ts` | Testimonials array (`{ quote, name, role, link? }`); leave empty (`[]`) to hide the section automatically |
-| `src/sections/projectsScene3d.ts` | Lazy-loaded desktop Three.js horizontal carousel, archive folders, layered 3D project cards, and tray (dynamically imported near viewport) |
+| `src/testimonials.ts` | Consented testimonials array (`{ quote, name, role, link? }`); leave empty (`[]`) to hide the section automatically |
+| `src/sections/projectsScene3d.ts` | Lazy-loaded desktop Three.js horizontal flowing row, two-canvas CSS selective blur, archive folders, and beveled 3D project cards with reverse return path (dynamically imported near viewport) |
 | `src/utils/reveal.ts` | Shared time-based ScrollTrigger reveal helper used by every section |
 | `src/utils/wordSpeech.ts` | Shared spoken-from-mouth word-pixel burst state machine (`idle`/`speaking`/`done` + `cancel()`) |
 | `src/utils/contactApi.ts` | Isolated contact submission adapter (reads `import.meta.env.VITE_WEB3FORMS_KEY`) |
@@ -57,7 +57,7 @@ Deploy as a static Vite site with default settings:
 
 ### Before deploy
 
-- [ ] Remove the 2 placeholder testimonials in `src/testimonials.ts` (or replace them with real consented testimonials; an empty array hides the section cleanly).
+- [x] Consented testimonials populated in `src/testimonials.ts` (placeholders removed).
 - [ ] Confirm the latest CV file is placed at `public/cv.pdf`.
 - [ ] Keep the **PharmaSaaS** repository link in `src/projects.ts` pointing to `https://github.com/MKFarag` until the repo is public, then update it to the direct repo URL.
 - [ ] Add `VITE_WEB3FORMS_KEY` in **Vercel Environment Variables BEFORE the first build**, and trigger a fresh redeploy if you add or rotate it later (Vite bakes `VITE_*` variables into the client bundle at build time).

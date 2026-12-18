@@ -64,19 +64,14 @@ export const CONTENT = {
     hint: 'Select a project',
     allCategoryLabel: 'All',
     categoryFilterAriaLabel: 'Filter projects by category',
-    // Desktop (>= 768px) 3D horizontal carousel, archive & tray hints and controls
-    shelfHint: 'Swipe or use the arrows. Click a box to open it',
-    shelfHintTraySuffix: 'Opened cards stay on the tray',
+    // Desktop (>= 768px) 3D horizontal flowing row & archive folders hints and controls
+    shelfHint: 'Hover to pause, drag to move. Click a box to open it',
     selectedHint: 'Pick a project',
-    cardOpenHint: 'Click anywhere else to put it on the tray',
+    cardOpenHint: 'Click anywhere else to put it back',
     backButtonLabel: '← back',
     backButtonAriaLabel: 'Go back one level',
-    resetButtonLabel: 'Reset',
-    resetButtonAriaLabel: 'Reset projects and return tray cards to boxes',
     prevBoxAriaLabel: 'Previous category box',
     nextBoxAriaLabel: 'Next category box',
-    goToCategoryAriaPrefix: 'Focus',
-    reopenTrayAriaPrefix: 'Reopen',
     moreOnGithubLabel: 'More on GitHub →',
     moreOnGithubHref: 'https://github.com/MKFarag',
     // Accessibility labels & aria-live announcements
@@ -84,9 +79,8 @@ export const CONTENT = {
     openCategoryAriaSuffix: 'projects',
     openProjectAriaPrefix: 'Open',
     openedAnnouncementSuffix: 'opened',
-    movedToTrayAnnouncementSuffix: 'moved to the tray',
+    returnedAnnouncementSuffix: 'returned',
     backToBoxesAnnouncement: 'Back to boxes',
-    resetAnnouncement: 'Reset',
     catalogAriaLabel: 'All projects by category',
     sceneControlsAriaLabel: '3D project archive controls',
     boxLabel: 'Projects',
@@ -152,6 +146,10 @@ export const CONTENT = {
   testimonialsSection: {
     heading: 'What people say',
     trackAriaLabel: 'Testimonials',
+    readMoreLabel: 'Read more',
+    linkedinLabel: 'LinkedIn ↗',
+    closeSpotlightAriaLabel: 'Close testimonial',
+    openCardAriaPrefix: 'Read full testimonial from',
   },
   outro: {
     lines: [

@@ -69,6 +69,15 @@ interface ActiveWordBurst {
   elapsedSec: number;
 }
 
+interface Grid4x4Summary {
+  readonly count: number;
+  readonly mean: number;
+  readonly min: number;
+  readonly max: number;
+  readonly maxDevPct: number;
+  readonly grid: number[][];
+}
+
 const TWO_PI = Math.PI * 2;
 const SPRING_EPSILON = 0.04;
 const GLOW_EPSILON = 0.004;
@@ -91,23 +100,28 @@ let isPaused = false;
 let reducedMotion = false;
 let finePointer = false;
 
-// Driven externally via update(progress) and setFaceOpacity(opacity)
+// Driven externally via update(progress)
 let faceProgress = 0;
-let faceOpacity = 1;
 
 // Desktop pointer state
 let pointerX = -9999;
 let pointerY = -9999;
 let pointerActive = false;
 
-// Background field typed arrays (pure grayscale)
+// Uniform background field typed arrays (jittered grid + divergence-free torus drift & bounded wander)
 let bgCount = 0;
 let bgPixelSize: number = CONFIG.pixels.sizeDesktop;
+let bgDriftOffsetX = 0;
+let bgDriftOffsetY = 0;
+let bgHomeX = new Float32Array(0);
+let bgHomeY = new Float32Array(0);
 let bgX = new Float32Array(0);
 let bgY = new Float32Array(0);
 let bgBaseAlpha = new Float32Array(0);
-let bgPhase = new Float32Array(0);
-let bgSpeed = new Float32Array(0);
+let bgPhaseX = new Float32Array(0);
+let bgPhaseY = new Float32Array(0);
+let bgSpeedX = new Float32Array(0);
+let bgSpeedY = new Float32Array(0);
 let bgFlicker = new Float32Array(0);
 let bgOffsetX = new Float32Array(0);
 let bgOffsetY = new Float32Array(0);
@@ -116,6 +130,7 @@ let bgVelY = new Float32Array(0);
 
 // Face particle typed arrays (pure grayscale, pre-sorted by luminance bucket)
 let faceCount = 0;
+let faceOffsetY = 0;
 let faceDrawSize: number = CONFIG.pixels.sizeDesktop;
 let faceTargetX: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let faceTargetY: Float32Array<ArrayBufferLike> = new Float32Array(0);
@@ -127,11 +142,10 @@ let faceArcY = new Float32Array(0);
 let faceDelay = new Float32Array(0);
 let faceGlow = new Float32Array(0);
 
-// Active spoken-word bursts flying from mouth to hero text
+// Active spoken-word bursts flying from mouth to hero / outro text
 const activeWordBursts: ActiveWordBurst[] = [];
-let faceClipTopY = 0;
 
-// Active pure-grayscale scatter bursts emitted from card edges leaving the deck box
+// Active pure-grayscale scatter bursts emitted from mobile card edges & UI sparks
 const activeScatterBursts: ActiveScatterBurst[] = [];
 
 // Listeners & ticker handle for clean destroy()
@@ -150,17 +164,93 @@ function createSeededRandom(seed: number): () => number {
   };
 }
 
+function wrapCoord(v: number, span: number): number {
+  const m = v % span;
+  return m < 0 ? m + span : m;
+}
+
+function smoothstep01(t: number): number {
+  const c = t < 0 ? 0 : t > 1 ? 1 : t;
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Computes 4x4 viewport cell uniformity metrics directly from an (xs, ys) particle array.
+ */
+function compute4x4GridSummary(
+  xs: Float32Array,
+  ys: Float32Array,
+  count: number,
+  ox?: Float32Array,
+  oy?: Float32Array,
+): Grid4x4Summary {
+  const grid = [
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+    [0, 0, 0, 0],
+  ];
+  const w = Math.max(1, viewportW);
+  const h = Math.max(1, viewportH);
+
+  for (let i = 0; i < count; i++) {
+    const px = wrapCoord((xs[i] ?? 0) + (ox ? (ox[i] ?? 0) : 0), w);
+    const py = wrapCoord((ys[i] ?? 0) + (oy ? (oy[i] ?? 0) : 0), h);
+    const gx = Math.min(3, Math.floor((px / w) * 4));
+    const gy = Math.min(3, Math.floor((py / h) * 4));
+    grid[gy]![gx] = (grid[gy]![gx] ?? 0) + 1;
+  }
+
+  const flat = grid.flat();
+  const mean = count / 16;
+  const min = flat.length > 0 ? Math.min(...flat) : 0;
+  const max = flat.length > 0 ? Math.max(...flat) : 0;
+  const maxDevPct =
+    mean > 0 ? Math.max(...flat.map((v) => Math.abs(v - mean) / mean)) * 100 : 0;
+
+  return {
+    count,
+    mean: Number(mean.toFixed(2)),
+    min,
+    max,
+    maxDevPct: Number(maxDevPct.toFixed(1)),
+    grid,
+  };
+}
+
+/**
+ * S4: Stratified jittered-grid background field with constant particle density per viewport area.
+ * Every cell of the aspect-matched grid gets exactly one jittered home particle so no clusters
+ * or voids can form on any breakpoint.
+ */
 function initBackgroundField(width: number, height: number): void {
   const p = CONFIG.pixels;
-  isMobileViewport = width < CONFIG.breakpoints.mobile;
-  bgCount = isMobileViewport ? p.backgroundCountMobile : p.backgroundCountDesktop;
+  const w = Math.max(1, width);
+  const h = Math.max(1, height);
+  isMobileViewport = w < CONFIG.breakpoints.mobile;
   bgPixelSize = isMobileViewport ? p.sizeMobile : p.sizeDesktop;
 
+  const area100k = (w * h) / 100000;
+  const targetCount = Math.max(
+    p.bgCountMin,
+    Math.min(p.bgCountMax, Math.round(area100k * p.bgDensityPer100kPx)),
+  );
+  const aspect = Math.max(0.25, w / h);
+  const cols = Math.max(4, Math.round(Math.sqrt(targetCount * aspect)));
+  const rows = Math.max(4, Math.round(targetCount / cols));
+  bgCount = cols * rows;
+
+  bgDriftOffsetX = 0;
+  bgDriftOffsetY = 0;
+  bgHomeX = new Float32Array(bgCount);
+  bgHomeY = new Float32Array(bgCount);
   bgX = new Float32Array(bgCount);
   bgY = new Float32Array(bgCount);
   bgBaseAlpha = new Float32Array(bgCount);
-  bgPhase = new Float32Array(bgCount);
-  bgSpeed = new Float32Array(bgCount);
+  bgPhaseX = new Float32Array(bgCount);
+  bgPhaseY = new Float32Array(bgCount);
+  bgSpeedX = new Float32Array(bgCount);
+  bgSpeedY = new Float32Array(bgCount);
   bgFlicker = new Float32Array(bgCount);
   bgOffsetX = new Float32Array(bgCount);
   bgOffsetY = new Float32Array(bgCount);
@@ -168,16 +258,28 @@ function initBackgroundField(width: number, height: number): void {
   bgVelY = new Float32Array(bgCount);
 
   const rand = createSeededRandom(20260411);
+  const cellW = w / cols;
+  const cellH = h / rows;
   const alphaSpan = p.bgOpacityMax - p.bgOpacityMin;
+  const speedSpan = p.bgWanderSpeedMax - p.bgWanderSpeedMin;
 
-  for (let i = 0; i < bgCount; i++) {
-    bgX[i] = rand() * width;
-    bgY[i] = rand() * height;
-    bgBaseAlpha[i] = p.bgOpacityMin + rand() * alphaSpan;
-    bgPhase[i] = rand() * TWO_PI;
-    bgSpeed[i] = 0.55 + rand() * 0.9;
-    // Seed a small subset mid-flicker so the field feels alive from frame 1.
-    bgFlicker[i] = rand() < 0.04 ? 0.4 + rand() * 0.6 : 0;
+  let idx = 0;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const hx = (col + 0.12 + rand() * 0.76) * cellW;
+      const hy = (row + 0.12 + rand() * 0.76) * cellH;
+      bgHomeX[idx] = hx;
+      bgHomeY[idx] = hy;
+      bgX[idx] = hx;
+      bgY[idx] = hy;
+      bgBaseAlpha[idx] = p.bgOpacityMin + rand() * alphaSpan;
+      bgPhaseX[idx] = rand() * TWO_PI;
+      bgPhaseY[idx] = rand() * TWO_PI;
+      bgSpeedX[idx] = p.bgWanderSpeedMin + rand() * speedSpan;
+      bgSpeedY[idx] = p.bgWanderSpeedMin + rand() * speedSpan;
+      bgFlicker[idx] = rand() < 0.04 ? 0.4 + rand() * 0.6 : 0;
+      idx += 1;
+    }
   }
 }
 
@@ -193,22 +295,32 @@ function configureCanvasSize(width: number, height: number): void {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
+/**
+ * S4: Divergence-free torus drift + bounded harmonic wander preserves uniform density forever
+ * (no compressible flow-field attractors or edge pile-ups) and keeps mouse repel frame-rate
+ * independent, small, and strictly local.
+ */
 function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
   if (!ctx || bgCount === 0) return;
 
   const p = CONFIG.pixels;
-  const freq = p.bgFlowFrequency;
-  const drift = p.bgDriftSpeed * dtSec;
-  const margin = bgPixelSize * 2;
-  const wrapW = viewportW + margin * 2;
-  const wrapH = viewportH + margin * 2;
+  const w = viewportW;
+  const h = viewportH;
 
+  if (!reducedMotion) {
+    bgDriftOffsetX = wrapCoord(bgDriftOffsetX + p.bgDriftVxPxPerSec * dtSec, w);
+    bgDriftOffsetY = wrapCoord(bgDriftOffsetY + p.bgDriftVyPxPerSec * dtSec, h);
+  }
+
+  const wanderAmp = reducedMotion ? 0 : Math.min(p.bgWanderAmpPx, Math.min(w, h) * 0.06);
   const canRepel = pointerActive && finePointer && !isMobileViewport && !reducedMotion;
   const repelR = p.bgMouseRepelRadius;
   const repelR2 = repelR * repelR;
   const repelForce = p.bgMouseRepelForce;
-  const spring = p.particleSpring;
-  const damping = p.particleDamping;
+  const maxRepel = p.bgMouseRepelMaxOffset;
+  const maxRepel2 = maxRepel * maxRepel;
+  const springRate = p.bgRepelSpringRate;
+  const repelDamp = Math.exp(-p.bgRepelDampingRate * dtSec);
   const flickerProb = p.bgFlickerChancePerSec * dtSec;
   const flickerDecay = Math.exp(-p.bgFlickerDecayRate * dtSec);
 
@@ -216,28 +328,21 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
   ctx.fillStyle = CONFIG.colors.textPrimary;
 
   for (let i = 0; i < bgCount; i++) {
-    let x = bgX[i] ?? 0;
-    let y = bgY[i] ?? 0;
-    let flicker = bgFlicker[i] ?? 0;
+    let x = (bgHomeX[i] ?? 0) + bgDriftOffsetX;
+    let y = (bgHomeY[i] ?? 0) + bgDriftOffsetY;
 
     if (!reducedMotion) {
-      const phase = bgPhase[i] ?? 0;
-      const speed = bgSpeed[i] ?? 1;
-      const angle =
-        Math.sin(x * freq + timeSec * 0.32 + phase * 0.15) * 2.1 +
-        Math.cos(y * freq - timeSec * 0.24 + phase * 0.1) * 2.1;
+      x += Math.sin(timeSec * (bgSpeedX[i] ?? 0.2) + (bgPhaseX[i] ?? 0)) * wanderAmp;
+      y += Math.cos(timeSec * (bgSpeedY[i] ?? 0.2) + (bgPhaseY[i] ?? 0)) * wanderAmp;
+    }
 
-      x += Math.cos(angle) * drift * speed;
-      y += Math.sin(angle) * drift * speed;
+    x = wrapCoord(x, w);
+    y = wrapCoord(y, h);
+    bgX[i] = x;
+    bgY[i] = y;
 
-      if (x < -margin) x += wrapW;
-      else if (x > viewportW + margin) x -= wrapW;
-      if (y < -margin) y += wrapH;
-      else if (y > viewportH + margin) y -= wrapH;
-
-      bgX[i] = x;
-      bgY[i] = y;
-
+    let flicker = bgFlicker[i] ?? 0;
+    if (!reducedMotion) {
       if (flicker > 0.01) {
         flicker *= flickerDecay;
       } else if (Math.random() < flickerProb * 0.04) {
@@ -260,17 +365,24 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
       if (dist2 > 0.01 && dist2 < repelR2) {
         const dist = Math.sqrt(dist2);
         const norm = 1 - dist / repelR;
-        const push = norm * norm * repelForce;
-        vx += (dx / dist) * push;
-        vy += (dy / dist) * push;
+        const push = norm * norm * repelForce * dtSec;
+        vx += (dx / dist) * push * 8;
+        vy += (dy / dist) * push * 8;
       }
     }
 
     if (ox !== 0 || oy !== 0 || vx !== 0 || vy !== 0) {
-      vx = (vx - ox * spring) * damping;
-      vy = (vy - oy * spring) * damping;
-      ox += vx;
-      oy += vy;
+      vx = (vx - ox * springRate * dtSec) * repelDamp;
+      vy = (vy - oy * springRate * dtSec) * repelDamp;
+      ox += vx * dtSec * 8;
+      oy += vy * dtSec * 8;
+
+      const off2 = ox * ox + oy * oy;
+      if (off2 > maxRepel2) {
+        const inv = maxRepel / Math.sqrt(off2);
+        ox *= inv;
+        oy *= inv;
+      }
 
       if (
         Math.abs(ox) < SPRING_EPSILON &&
@@ -291,7 +403,7 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
     }
 
     const baseAlpha = bgBaseAlpha[i] ?? p.bgOpacityMin;
-    const pulse = reducedMotion ? 0 : Math.sin(timeSec * 0.85 + (bgPhase[i] ?? 0)) * 0.035;
+    const pulse = reducedMotion ? 0 : Math.sin(timeSec * 0.85 + (bgPhaseX[i] ?? 0)) * 0.035;
     const alpha = Math.min(
       1,
       Math.max(0.03, baseAlpha + pulse + flicker * (p.bgFlickerPeakOpacity - baseAlpha)),
@@ -303,15 +415,21 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
 }
 
 function updateFaceAndDraw(timeSec: number, dtSec: number): void {
-  if (!ctx || faceCount === 0 || faceProgress <= 0.0005 || faceOpacity <= 0.001) return;
+  if (!ctx || faceCount === 0 || faceProgress <= 0.0005) return;
 
   const p = CONFIG.pixels;
   const maxDelay = p.maxPerParticleDelay;
   const invSpan = 1 / Math.max(0.01, 1 - maxDelay);
-  const baseFaceAlpha = (isMobileViewport ? p.faceMobileOpacity : 1) * faceOpacity;
+  const baseFaceAlpha = isMobileViewport ? p.faceMobileOpacity : 1;
   // Gentle ramp prevents harsh sudden pixel bursts at low scroll progress; ambient sway keeps mid-flight pixels alive.
   const globalEmergence = faceProgress >= 0.9995 ? 1 : Math.min(1, faceProgress * 1.65);
-  const driftMaxPx = reducedMotion ? 0 : isMobileViewport ? 5 : 9;
+  const driftMaxPx = reducedMotion ? 0 : isMobileViewport ? 5 : 8;
+
+  // Soft ~8% vertical gradient mask anchored at faceOffsetY (zero hard crop, zero bleed into Testimonials)
+  const yOff = faceOffsetY;
+  const edgeMaskPx = viewportH * p.faceEdgeMaskRatio;
+  const topMaskEnd = yOff + edgeMaskPx;
+  const bottomMaskStart = viewportH - edgeMaskPx;
 
   // Desktop face interaction: soft luminance glow around cursor, zero displacement.
   const canGlow = pointerActive && finePointer && !isMobileViewport && !reducedMotion;
@@ -332,7 +450,7 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
 
     if (settled) {
       bx = faceTargetX[i] ?? 0;
-      by = faceTargetY[i] ?? 0;
+      by = (faceTargetY[i] ?? 0) + yOff;
     } else {
       const raw = (faceProgress - (faceDelay[i] ?? 0)) * invSpan;
       if (raw <= 0) continue;
@@ -346,7 +464,7 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
       const hx = faceHomeX[i] ?? 0;
       const hy = faceHomeY[i] ?? 0;
       const tx = faceTargetX[i] ?? 0;
-      const ty = faceTargetY[i] ?? 0;
+      const ty = (faceTargetY[i] ?? 0) + yOff;
 
       const arc = Math.sin(eased * Math.PI);
       bx = hx + (tx - hx) * eased + (faceArcX[i] ?? 0) * arc;
@@ -364,6 +482,19 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
       if (localAlpha <= 0.025) continue;
     }
 
+    if (by < yOff || by >= viewportH) continue;
+
+    // Soft top & bottom ~8% gradient mask (hair sits at yOff + 10% so head is never clipped)
+    let edgeMask = 1;
+    if (edgeMaskPx > 1) {
+      if (by < topMaskEnd) {
+        edgeMask = smoothstep01((by - yOff) / edgeMaskPx);
+      } else if (by > bottomMaskStart) {
+        edgeMask = smoothstep01((viewportH - by) / edgeMaskPx);
+      }
+      if (edgeMask <= 0.015) continue;
+    }
+
     let glow = faceGlow[i] ?? 0;
     if (glow > 0) {
       glow *= glowDecay;
@@ -373,7 +504,6 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
     if (canGlow) {
       const dx = bx - pointerX;
       const dy = by - pointerY;
-      // Fast axis-aligned reject avoids square-root math for ~98% of portrait pixels.
       if (dx > -glowR && dx < glowR && dy > -glowR && dy < glowR) {
         const dist2 = dx * dx + dy * dy;
         if (dist2 < glowR2) {
@@ -393,12 +523,13 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
     const baseGray = faceGray[i] ?? 0;
     let effectiveGray = glow > 0 ? Math.min(255, baseGray + glow * glowBoost) : baseGray;
 
-    if (!settled) {
+    const combinedAlpha = localAlpha * edgeMask;
+    if (combinedAlpha < 0.999) {
       // Blend luminance directly toward #050505 background so zero globalAlpha switches are needed.
-      effectiveGray = 5 + (effectiveGray - 5) * localAlpha;
+      effectiveGray = 5 + (effectiveGray - 5) * combinedAlpha;
     }
 
-    const bucket = effectiveGray >= 252 ? GRAY_BUCKETS - 1 : (effectiveGray >> 2);
+    const bucket = effectiveGray >= 252 ? GRAY_BUCKETS - 1 : effectiveGray >> 2;
     if (bucket !== lastBucket) {
       ctx.fillStyle = GRAY_LUT[bucket] ?? CONFIG.colors.textPrimary;
       lastBucket = bucket;
@@ -419,7 +550,6 @@ function updateWordBurstsAndDraw(dtSec: number): void {
     const overall = Math.min(1, burst.elapsedSec / burst.totalDurationSec);
     burst.onProgress(overall);
 
-    // Fade canvas word pixels smoothly as the real DOM text takes over.
     const handoffFade =
       overall <= burst.handoffStart
         ? 1
@@ -435,7 +565,6 @@ function updateWordBurstsAndDraw(dtSec: number): void {
 
         const raw = localElapsed / burst.flightDurationSec;
         const local = raw >= 1 ? 1 : raw;
-        // Cubic ease-out gives an energetic launch from the mouth and soft snap into letters.
         const eased = 1 - Math.pow(1 - local, 3);
         const inv = 1 - eased;
 
@@ -453,7 +582,6 @@ function updateWordBurstsAndDraw(dtSec: number): void {
         const alpha = entranceAlpha * handoffFade;
         if (alpha <= 0.02) continue;
 
-        // Leave the grayscale mouth pure white; adopt UI text color only as pixels settle into letters.
         const fill =
           burst.isAccentTarget && local < 0.62 ? CONFIG.colors.textPrimary : burst.targetColor;
         if (fill !== lastFill) {
@@ -523,18 +651,8 @@ function renderFrame(timeSec: number, deltaMs: number): void {
 
   ctx.clearRect(0, 0, viewportW, viewportH);
   updateBackgroundAndDraw(timeSec, dtSec);
-  if (faceClipTopY > 0) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, faceClipTopY, viewportW, Math.max(0, viewportH - faceClipTopY));
-    ctx.clip();
-    updateFaceAndDraw(timeSec, dtSec);
-    updateWordBurstsAndDraw(dtSec);
-    ctx.restore();
-  } else {
-    updateFaceAndDraw(timeSec, dtSec);
-    updateWordBurstsAndDraw(dtSec);
-  }
+  updateFaceAndDraw(timeSec, dtSec);
+  updateWordBurstsAndDraw(dtSec);
   updateEdgeScatterAndDraw(dtSec);
   ctx.globalAlpha = 1;
 }
@@ -559,19 +677,16 @@ export function spawnEdgeScatter(rect: EdgeScatterRect): void {
     const speed = cd.edgeScatterSpeedMin + Math.random() * speedSpan;
 
     if (edgePick < 0.38) {
-      // Left edge peeling outward left & slightly upward
       x[i] = rect.left + (Math.random() - 0.5) * 4;
       y[i] = rect.top + Math.random() * rect.height;
       vx[i] = -speed * (0.7 + Math.random() * 0.5);
       vy[i] = (Math.random() - 0.65) * speed * 0.7;
     } else if (edgePick < 0.76) {
-      // Right edge peeling outward right & slightly upward
       x[i] = rect.left + rect.width + (Math.random() - 0.5) * 4;
       y[i] = rect.top + Math.random() * rect.height;
       vx[i] = speed * (0.7 + Math.random() * 0.5);
       vy[i] = (Math.random() - 0.65) * speed * 0.7;
     } else {
-      // Top & bottom rims peeling softly away
       x[i] = rect.left + Math.random() * rect.width;
       const isTop = Math.random() < 0.5;
       y[i] = isTop ? rect.top : rect.top + rect.height;
@@ -579,7 +694,6 @@ export function spawnEdgeScatter(rect: EdgeScatterRect): void {
       vy[i] = (isTop ? -1 : 1) * speed * (0.5 + Math.random() * 0.5);
     }
 
-    // Pure monochrome pixels (mid-gray to bright silver-white, zero colour).
     gray[i] = Math.round(135 + Math.random() * 110);
   }
 
@@ -596,58 +710,12 @@ export function spawnEdgeScatter(rect: EdgeScatterRect): void {
   });
 }
 
-/**
- * Subtle pure-grayscale pixel spark at the center of the skill sphere on entrance.
- */
 export function spawnSphereSpark(originX: number, originY: number): void {
   spawnRadialGrayscaleBurst(originX, originY, CONFIG.skillSphere.sparkCount);
 }
 
-/**
- * Subtle pure-grayscale radial burst used by UI transitions (e.g. contact panel open/success, tray land dust).
- */
 export function spawnPixelBurst(originX: number, originY: number, count: number): void {
   spawnRadialGrayscaleBurst(originX, originY, count);
-}
-
-/**
- * Subtle grayscale dust pixels that drift inward toward a target box as it resolves on scroll.
- */
-export function spawnInwardDust(targetX: number, targetY: number, baseCount: number): void {
-  if (reducedMotion || baseCount <= 0) return;
-
-  const count = isMobileViewport ? Math.max(4, Math.round(baseCount * 0.6)) : baseCount;
-  const pixelSize = isMobileViewport ? CONFIG.pixels.sizeMobile : CONFIG.pixels.sizeDesktop;
-
-  const x = new Float32Array(count);
-  const y = new Float32Array(count);
-  const vx = new Float32Array(count);
-  const vy = new Float32Array(count);
-  const gray = new Uint8Array(count);
-
-  for (let i = 0; i < count; i++) {
-    const angle = (i / count) * TWO_PI + (Math.random() - 0.5) * 0.55;
-    const dist = 56 + Math.random() * 54;
-    const speed = dist * (1.35 + Math.random() * 0.45);
-
-    x[i] = targetX + Math.cos(angle) * dist;
-    y[i] = targetY + Math.sin(angle) * dist;
-    vx[i] = -Math.cos(angle) * speed;
-    vy[i] = -Math.sin(angle) * speed;
-    gray[i] = Math.round(125 + Math.random() * 90);
-  }
-
-  activeScatterBursts.push({
-    count,
-    pixelSize,
-    durationSec: 0.62,
-    x,
-    y,
-    vx,
-    vy,
-    gray,
-    elapsedSec: 0,
-  });
 }
 
 function spawnRadialGrayscaleBurst(originX: number, originY: number, baseCount: number): void {
@@ -704,7 +772,6 @@ export function spawnWordBurst(payload: WordBurstPayload): void {
   const ctrlY = new Float32Array(count);
   const delaySec = new Float32Array(count);
 
-  // Measure horizontal bounds of this word so pixels launch left-to-right organically.
   let minTx = Infinity;
   let maxTx = -Infinity;
   for (let i = 0; i < count; i++) {
@@ -728,7 +795,6 @@ export function spawnWordBurst(payload: WordBurstPayload): void {
     startX[i] = sx;
     startY[i] = sy;
 
-    // Curve leftward and subtly upward in a natural spoken-stream trajectory.
     const midX = sx + (tx - sx) * (0.42 + rand() * 0.16);
     const arcLift = sp.arcHeightMinPx + rand() * arcSpan;
     const midY = (sy + ty) * 0.5 - arcLift;
@@ -764,6 +830,11 @@ export function clearWordBursts(): void {
   activeWordBursts.length = 0;
 }
 
+/**
+ * Assigns every portrait particle a uniform jittered-grid home over the ENTIRE viewport
+ * (Fisher-Yates shuffled across luminance buckets) and clamps arc midpoints inside the viewport
+ * so dissolved / dispersed particles never bias toward the face or fly off-screen.
+ */
 export function setPortrait(data: PortraitTargetData): void {
   const p = CONFIG.pixels;
   faceCount = data.count;
@@ -780,10 +851,32 @@ export function setPortrait(data: PortraitTargetData): void {
   faceDelay = new Float32Array(faceCount);
   faceGlow = new Float32Array(faceCount);
 
+  if (faceCount === 0) return;
+
   const rand = createSeededRandom(133791);
   const w = Math.max(1, viewportW);
   const h = Math.max(1, viewportH);
+  const aspect = Math.max(0.25, w / h);
+  const cols = Math.max(8, Math.round(Math.sqrt(faceCount * aspect)));
+  const rows = Math.max(8, Math.ceil(faceCount / cols));
+  const totalSlots = cols * rows;
+  const cellW = w / cols;
+  const cellH = h / rows;
+
+  // Shuffled stratified slots ensure every luminance bucket distributes uniformly over the whole viewport
+  const slotOrder = new Int32Array(totalSlots);
+  for (let i = 0; i < totalSlots; i++) {
+    slotOrder[i] = i;
+  }
+  for (let i = totalSlots - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = slotOrder[i]!;
+    slotOrder[i] = slotOrder[j]!;
+    slotOrder[j] = tmp;
+  }
+
   const arcSpan = p.flightArcMaxPx - p.flightArcMinPx;
+  const margin = 12;
 
   for (let i = 0; i < faceCount; i++) {
     const tx = data.targetX[i] ?? 0;
@@ -791,8 +884,11 @@ export function setPortrait(data: PortraitTargetData): void {
     const nx = data.normX[i] ?? 0.5;
     const ny = data.normY[i] ?? 0.5;
 
-    const spreadX = rand() * w;
-    const spreadY = rand() * h;
+    const slot = slotOrder[i] ?? i;
+    const col = slot % cols;
+    const row = Math.floor(slot / cols);
+    const spreadX = (col + 0.12 + rand() * 0.76) * cellW;
+    const spreadY = (row + 0.12 + rand() * 0.76) * cellH;
     faceHomeX[i] = spreadX;
     faceHomeY[i] = spreadY;
 
@@ -801,8 +897,16 @@ export function setPortrait(data: PortraitTargetData): void {
     const len = Math.hypot(dx, dy) || 1;
     const sign = rand() < 0.5 ? -1 : 1;
     const arcMag = (p.flightArcMinPx + rand() * arcSpan) * sign;
-    faceArcX[i] = (-dy / len) * arcMag;
-    faceArcY[i] = (dx / len) * arcMag;
+    const rawArcX = (-dy / len) * arcMag;
+    const rawArcY = (dx / len) * arcMag;
+
+    // Clamp flight midpoint inside viewport so particles never fly far off-screen during dispersal (S7.2)
+    const midX = (spreadX + tx) * 0.5;
+    const midY = (spreadY + ty) * 0.5;
+    const clampedMidX = Math.max(margin, Math.min(w - margin, midX + rawArcX));
+    const clampedMidY = Math.max(margin, Math.min(h - margin, midY + rawArcY));
+    faceArcX[i] = clampedMidX - midX;
+    faceArcY[i] = clampedMidY - midY;
 
     const radial = Math.min(1, Math.hypot((nx - 0.5) * 1.35, (ny - 0.44) * 1.2));
     const jitter = rand();
@@ -859,6 +963,23 @@ export function init(): void {
   document.addEventListener('mouseleave', handlePointerLeave);
   window.addEventListener('blur', handlePointerLeave);
 
+  // Scoped read-only diagnostics on #pixel-canvas for S4 4x4 grid uniformity verification
+  Reflect.set(canvas, '__pixelEngine', {
+    getGridStats: () => {
+      const area100k = (viewportW * viewportH) / 100000;
+      return {
+        viewportW,
+        viewportH,
+        faceProgress: Number(faceProgress.toFixed(4)),
+        bgCount,
+        faceCount,
+        bgDensityPer100kPx: Number((bgCount / Math.max(0.01, area100k)).toFixed(2)),
+        bg: compute4x4GridSummary(bgX, bgY, bgCount, bgOffsetX, bgOffsetY),
+        faceHomes: compute4x4GridSummary(faceHomeX, faceHomeY, faceCount),
+      };
+    },
+  });
+
   // Hook into the single shared GSAP ticker instead of starting a separate rAF loop.
   tickerFn = (time: number, deltaTime: number): void => {
     renderFrame(time, deltaTime);
@@ -873,15 +994,8 @@ export function update(progress: number): void {
   }
 }
 
-export function setFaceOpacity(opacity: number): void {
-  faceOpacity = opacity < 0 ? 0 : opacity > 1 ? 1 : opacity;
-  if (canvas) {
-    canvas.dataset.faceOpacity = faceOpacity.toFixed(4);
-  }
-}
-
-export function setFaceClipTop(topY: number): void {
-  faceClipTopY = topY > 0 ? topY : 0;
+export function setFaceOffsetY(offsetY: number): void {
+  faceOffsetY = offsetY > 0 ? offsetY : 0;
 }
 
 export function destroy(): void {
@@ -902,6 +1016,9 @@ export function destroy(): void {
     window.removeEventListener('blur', handlePointerLeave);
     handlePointerLeave = null;
   }
+  if (canvas) {
+    Reflect.deleteProperty(canvas, '__pixelEngine');
+  }
 
   activeWordBursts.length = 0;
   activeScatterBursts.length = 0;
@@ -911,7 +1028,6 @@ export function destroy(): void {
   faceCount = 0;
   bgCount = 0;
   faceProgress = 0;
-  faceOpacity = 1;
-  faceClipTopY = 0;
+  faceOffsetY = 0;
   pointerActive = false;
 }

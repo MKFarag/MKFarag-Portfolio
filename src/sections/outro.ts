@@ -18,28 +18,36 @@ let revealHandle: RevealHandle | null = null;
 
 let currentOutroProgress = 0;
 let currentFaceProgress = 0;
-let currentIntersectionRatio = 0;
-let hasArrivedThisVisit = false;
 let hasSpokenOnce = false;
 let isCtaVisible = false;
-let speechStartScrollY = 0;
 let lastScrollAtMs = performance.now();
-let arrivalTimer: number | null = null;
 let stillTimer: number | null = null;
 let ctaTween: gsap.core.Tween | null = null;
-let visibilityObserver: IntersectionObserver | null = null;
 
 let speakHandler: ((burst: SpokenWordBurst) => void) | null = null;
 let clearHandler: (() => void) | null = null;
 let openContactHandler: ((trigger: HTMLElement) => void) | null = null;
-let arrivalReadyHandler: (() => void) | null = null;
-let leaveSectionHandler: (() => void) | null = null;
 let cachedOriginX = 0;
 let cachedOriginY = 0;
 
 let handleOutroPointerDown: ((event: PointerEvent) => void) | null = null;
-let handleSkipKeyDown: (() => void) | null = null;
+let handleSkipKeyDown: ((event: KeyboardEvent) => void) | null = null;
 let handleWindowScroll: (() => void) | null = null;
+
+function clamp01(value: number): number {
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+/**
+ * Computes instantaneous scroll progress matching start 'top 100%' -> end 'top 20%'
+ * so speech cancels immediately on rapid upward scroll or jump without waiting for scrub lag.
+ */
+function getLiveScrollProgress(): number {
+  if (!sectionEl) return 0;
+  const vh = Math.max(1, window.innerHeight);
+  const top = sectionEl.getBoundingClientRect().top;
+  return clamp01((vh - top) / (vh * 0.8));
+}
 
 function createActionControl(action: OutroAction): HTMLElement {
   if (action.action === 'open-contact') {
@@ -69,13 +77,6 @@ function createActionControl(action: OutroAction): HTMLElement {
   }
 
   return link;
-}
-
-function cancelArrivalTimer(): void {
-  if (arrivalTimer !== null) {
-    window.clearTimeout(arrivalTimer);
-    arrivalTimer = null;
-  }
 }
 
 function cancelStillTimer(): void {
@@ -108,7 +109,6 @@ function hideCtaAnimated(): void {
     return;
   }
 
-  // Opacity-only fade in place over 0.4s (no movement on exit).
   ctaTween = gsap.to(ctaWrapEl, {
     autoAlpha: 0,
     duration: CONFIG.outro.fadeOutDurationSec,
@@ -152,41 +152,14 @@ function showCta(instant: boolean): void {
 }
 
 function cancelOutroSpeech(): void {
-  lastScrollAtMs = performance.now();
   cancelStillTimer();
   speech?.cancel(CONFIG.outro.fadeOutDurationSec);
   hideCtaAnimated();
 }
 
 export function cancel(): void {
-  cancelArrivalTimer();
-  hasArrivedThisVisit = false;
+  lastScrollAtMs = performance.now();
   cancelOutroSpeech();
-}
-
-function scheduleArrivalCheck(): void {
-  if (prefersReducedMotion()) return;
-  if (currentIntersectionRatio < CONFIG.outro.visibilityPlayRatio) {
-    cancelArrivalTimer();
-    return;
-  }
-  if (hasArrivedThisVisit || arrivalTimer !== null) return;
-
-  const elapsedMs = performance.now() - lastScrollAtMs;
-  const waitMs = Math.max(0, CONFIG.outro.restDelaySec * 1000 - elapsedMs);
-
-  arrivalTimer = window.setTimeout(() => {
-    arrivalTimer = null;
-    if (prefersReducedMotion() || hasArrivedThisVisit) return;
-    if (currentIntersectionRatio < CONFIG.outro.visibilityPlayRatio) return;
-    if (performance.now() - lastScrollAtMs < CONFIG.outro.restDelaySec * 1000 - 16) {
-      scheduleArrivalCheck();
-      return;
-    }
-
-    hasArrivedThisVisit = true;
-    arrivalReadyHandler?.();
-  }, waitMs);
 }
 
 function canPlayOutroSpeech(): boolean {
@@ -195,9 +168,9 @@ function canPlayOutroSpeech(): boolean {
     !prefersReducedMotion() &&
     speech !== null &&
     speech.getState() === 'idle' &&
-    currentIntersectionRatio >= cfg.visibilityPlayRatio &&
     currentOutroProgress >= cfg.speechTriggerFaceProgress &&
-    currentFaceProgress >= cfg.speechTriggerFaceProgress
+    currentFaceProgress >= cfg.speechTriggerFaceProgress &&
+    getLiveScrollProgress() >= cfg.speechTriggerFaceProgress
   );
 }
 
@@ -209,20 +182,20 @@ function scheduleStillSpeechCheck(): void {
 
   if (stillTimer !== null) return;
 
+  const restMs = CONFIG.outro.restDelaySec * 1000;
   const elapsedMs = performance.now() - lastScrollAtMs;
-  const waitMs = Math.max(0, CONFIG.outro.restDelaySec * 1000 - elapsedMs);
+  const waitMs = Math.max(0, restMs - elapsedMs);
 
   stillTimer = window.setTimeout(() => {
     stillTimer = null;
     if (!canPlayOutroSpeech()) return;
-    if (performance.now() - lastScrollAtMs < CONFIG.outro.restDelaySec * 1000 - 16) {
+    if (performance.now() - lastScrollAtMs < restMs - 16) {
       scheduleStillSpeechCheck();
       return;
     }
 
     const mode: SpeechMode = hasSpokenOnce ? 'replay' : 'initial';
     hasSpokenOnce = true;
-    speechStartScrollY = window.scrollY;
     hideCtaImmediately();
     speech?.start(mode, 0);
   }, waitMs);
@@ -241,14 +214,6 @@ export function onOpenContact(handler: (trigger: HTMLElement) => void): void {
   openContactHandler = handler;
 }
 
-export function onArrivalReady(handler: () => void): void {
-  arrivalReadyHandler = handler;
-}
-
-export function onLeaveSection(handler: () => void): void {
-  leaveSectionHandler = handler;
-}
-
 export function setSpeechOrigin(x: number, y: number): void {
   cachedOriginX = x;
   cachedOriginY = y;
@@ -256,7 +221,7 @@ export function setSpeechOrigin(x: number, y: number): void {
 }
 
 export function setFaceProgress(faceProgress: number): void {
-  currentFaceProgress = faceProgress < 0 ? 0 : faceProgress > 1 ? 1 : faceProgress;
+  currentFaceProgress = clamp01(faceProgress);
   scheduleStillSpeechCheck();
 }
 
@@ -277,8 +242,6 @@ export function init(): void {
 
   currentOutroProgress = 0;
   currentFaceProgress = 0;
-  currentIntersectionRatio = 0;
-  hasArrivedThisVisit = false;
   hasSpokenOnce = false;
   isCtaVisible = false;
   lastScrollAtMs = performance.now();
@@ -364,7 +327,7 @@ export function init(): void {
     container.appendChild(grid);
     sectionEl.replaceChildren(container);
 
-    // Symmetric fade in/out for Outro non-canvas container (opacity-only so D3 exit stays in place).
+    // Symmetric fade in/out for Outro non-canvas container via shared reveal helper.
     revealHandle = createReveal({
       trigger: sectionEl,
       targets: [content],
@@ -381,121 +344,66 @@ export function init(): void {
     };
     sectionEl.addEventListener('pointerdown', handleOutroPointerDown);
 
-    handleSkipKeyDown = (): void => {
+    handleSkipKeyDown = (event: KeyboardEvent): void => {
       if (document.documentElement.classList.contains('is-modal-open')) return;
       if (speech?.getState() === 'speaking') {
+        if (event.key === ' ') {
+          event.preventDefault();
+        }
         completeSpeechImmediately();
       }
     };
     window.addEventListener('keydown', handleSkipKeyDown);
 
-    const getLiveRatio = (): number => {
-      if (!sectionEl) return 0;
-      const r = sectionEl.getBoundingClientRect();
-      if (r.height <= 0) return 0;
-      const visTop = Math.max(0, r.top);
-      const visBot = Math.min(window.innerHeight, r.bottom);
-      return Math.max(0, visBot - visTop) / r.height;
-    };
-
     handleWindowScroll = (): void => {
       lastScrollAtMs = performance.now();
+      const liveP = getLiveScrollProgress();
 
-      const liveRatio = getLiveRatio();
-      if (liveRatio < CONFIG.outro.visibilityCancelRatio) {
-        currentIntersectionRatio = liveRatio;
-        cancelArrivalTimer();
-        const wasActive =
-          hasArrivedThisVisit ||
-          speech?.getState() !== 'idle' ||
-          isCtaVisible ||
-          currentFaceProgress > 0.005;
-        hasArrivedThisVisit = false;
+      if (liveP < CONFIG.outro.speechCancelFaceProgress) {
         if (speech?.getState() !== 'idle' || isCtaVisible) {
           cancelOutroSpeech();
         } else {
           cancelStillTimer();
         }
-        if (wasActive) {
-          leaveSectionHandler?.();
-        }
         return;
       }
 
-      if (!prefersReducedMotion() && speech?.getState() === 'speaking') {
-        if (Math.abs(window.scrollY - speechStartScrollY) > 6) {
-          cancelOutroSpeech();
-          return;
-        }
-      }
-
-      if (arrivalTimer !== null) {
-        cancelArrivalTimer();
-      }
       if (stillTimer !== null) {
         cancelStillTimer();
       }
-      scheduleArrivalCheck();
       scheduleStillSpeechCheck();
     };
     window.addEventListener('scroll', handleWindowScroll, { passive: true });
-
-    visibilityObserver = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        currentIntersectionRatio = entry.isIntersecting ? entry.intersectionRatio : 0;
-
-        if (currentIntersectionRatio < CONFIG.outro.visibilityCancelRatio) {
-          cancelArrivalTimer();
-          const wasActive =
-            hasArrivedThisVisit ||
-            speech?.getState() !== 'idle' ||
-            isCtaVisible ||
-            currentFaceProgress > 0.005;
-          hasArrivedThisVisit = false;
-          if (speech?.getState() !== 'idle' || isCtaVisible) {
-            cancelOutroSpeech();
-          } else {
-            cancelStillTimer();
-          }
-          if (wasActive) {
-            leaveSectionHandler?.();
-          }
-          return;
-        }
-
-        scheduleArrivalCheck();
-        scheduleStillSpeechCheck();
-      },
-      {
-        threshold: [0, 0.15, CONFIG.outro.visibilityCancelRatio, CONFIG.outro.visibilityPlayRatio, 0.85],
-      },
-    );
-    visibilityObserver.observe(sectionEl);
   }
 }
 
 /**
- * Progress (0 -> 1) tracks Outro portrait reassembly.
- * Cancels speech immediately if scrolled away (< 0.5 after done, or any scroll during speaking).
+ * Progress p (0 -> 1) is scrubbed by ScrollTrigger as Outro top moves 100% -> 20% of viewport.
+ * Starts speech when p >= 0.85 and scroll is still for 300ms; cancels immediately when p < 0.6.
  */
 export function update(progress: number): void {
-  const clamped = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+  const clamped = clamp01(progress);
   currentOutroProgress = clamped;
+
+  if (sectionEl) {
+    sectionEl.dataset.outroProgress = clamped.toFixed(4);
+  }
 
   if (prefersReducedMotion()) {
     showCta(true);
     return;
   }
 
-  const st = speech?.getState() ?? 'idle';
-  if (st === 'speaking' && clamped < 0.7) {
-    cancelOutroSpeech();
-    return;
-  }
-  if (st === 'done' && clamped < 0.5) {
-    cancelOutroSpeech();
+  const liveP = getLiveScrollProgress();
+  if (
+    clamped < CONFIG.outro.speechCancelFaceProgress ||
+    liveP < CONFIG.outro.speechCancelFaceProgress
+  ) {
+    if (speech?.getState() !== 'idle' || isCtaVisible) {
+      cancelOutroSpeech();
+    } else {
+      cancelStillTimer();
+    }
     return;
   }
 
@@ -503,12 +411,9 @@ export function update(progress: number): void {
 }
 
 export function destroy(): void {
-  cancelArrivalTimer();
   cancelStillTimer();
   revealHandle?.destroy();
   revealHandle = null;
-  visibilityObserver?.disconnect();
-  visibilityObserver = null;
   ctaTween?.kill();
   ctaTween = null;
   speech?.destroy();
@@ -533,10 +438,7 @@ export function destroy(): void {
   speakHandler = null;
   clearHandler = null;
   openContactHandler = null;
-  arrivalReadyHandler = null;
-  leaveSectionHandler = null;
   handleOutroPointerDown = null;
   handleSkipKeyDown = null;
   handleWindowScroll = null;
-  hasArrivedThisVisit = false;
 }

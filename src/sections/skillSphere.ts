@@ -24,7 +24,6 @@ interface SphereChip {
   hoverBlend: number;
 }
 
-const DEG_TO_RAD = Math.PI / 180;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 let sectionEl: HTMLElement | null = null;
@@ -38,7 +37,6 @@ let radiusPx = 235;
 
 let isStaticMode = false;
 let isMobileMode = false;
-let finePointer = false;
 let isNearViewport = false;
 let isTabHidden = false;
 let hasEnteredThisVisit = false;
@@ -47,19 +45,15 @@ const entranceProgress = { value: 0 };
 let entranceTween: gsap.core.Tween | null = null;
 let entranceElapsedSec = 0;
 let maxEntranceDurationSec = 0;
-let lastProgress = 0;
 
-// Sphere orientation & angular inertia
+// Sphere orientation, smooth axis wobble & angular inertia (mouse tilt removed per S5)
 let rotX: number = CONFIG.skillSphere.initialTiltXRad;
 let rotY = 0;
 let velX = 0;
 let velY = 0;
-
-// Subtle eased desktop mouse tilt (radians)
-let targetTiltX = 0;
-let targetTiltY = 0;
-let currentTiltX = 0;
-let currentTiltY = 0;
+let autoRotateFactor = 1;
+let wobbleTimeSec = 0;
+let resumeAutoAfterMs = 0;
 
 // Drag & hover/tap state
 let hoveredIndex = -1;
@@ -77,8 +71,6 @@ let revealHandle: RevealHandle | null = null;
 let sparkCallback: ((point: SphereSparkPoint) => void) | null = null;
 
 let handleVisibilityChange: (() => void) | null = null;
-let handleWindowPointerMove: ((event: PointerEvent) => void) | null = null;
-let handleWindowPointerLeave: (() => void) | null = null;
 let handleStagePointerDown: ((event: PointerEvent) => void) | null = null;
 let handleStagePointerMove: ((event: PointerEvent) => void) | null = null;
 let handleStagePointerUp: ((event: PointerEvent) => void) | null = null;
@@ -246,12 +238,10 @@ function renderSphereChips(dtSec: number): void {
   if (isStaticMode || chips.length === 0) return;
 
   const ss = CONFIG.skillSphere;
-  const totalRotX = rotX + currentTiltX;
-  const totalRotY = rotY + currentTiltY;
-  const cosX = Math.cos(totalRotX);
-  const sinX = Math.sin(totalRotX);
-  const cosY = Math.cos(totalRotY);
-  const sinY = Math.sin(totalRotY);
+  const cosX = Math.cos(rotX);
+  const sinX = Math.sin(rotX);
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
   const fov = radiusPx * ss.fovMultiplier;
   const hoverRate = 1 - Math.exp(-ss.hoverEaseRate * dtSec);
 
@@ -259,14 +249,14 @@ function renderSphereChips(dtSec: number): void {
     const chip = chips[i];
     if (!chip) continue;
 
-    // Ease individual chip hover boost smoothly toward front scale.
+    // Ease individual chip hover boost smoothly forward (scale ~1.15, green outline).
     const targetHover = i === hoveredIndex ? 1 : 0;
     chip.hoverBlend += (targetHover - chip.hoverBlend) * hoverRate;
     if (Math.abs(targetHover - chip.hoverBlend) < 0.002) {
       chip.hoverBlend = targetHover;
     }
 
-    // Before the section crosses 30% visibility, keep chips parked invisibly at center.
+    // Before the section enters reveal window, keep chips parked invisibly at center.
     if (!hasEnteredThisVisit) {
       chip.el.style.transform = 'translate3d(0px, 0px, 0px) translate(-50%, -50%) scale(0.3)';
       chip.el.style.opacity = '0';
@@ -302,7 +292,7 @@ function renderSphereChips(dtSec: number): void {
     const depthOpacity = lerp(ss.backOpacity, ss.frontOpacity, Math.pow(depth, 1.15));
 
     const hb = chip.hoverBlend;
-    const baseScale = lerp(depthScale, ss.frontMaxScale, hb);
+    const baseScale = lerp(depthScale, ss.hoverScale, hb);
     const finalScale = isEntering ? lerp(0.32, baseScale, expand) : baseScale;
     const finalOpacity = lerp(depthOpacity, 1, hb) * entranceFade;
     const zIndex = hb > 0.05 ? 100 : Math.round(depth * 60) + 1;
@@ -320,19 +310,22 @@ function tickSphere(deltaMs: number): void {
 
   const ss = CONFIG.skillSphere;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
+  const nowMs = performance.now();
 
-  // Subtle eased desktop mouse tilt.
-  if (finePointer && !isMobileMode) {
-    currentTiltX += (targetTiltX - currentTiltX) * ss.mouseTiltEase;
-    currentTiltY += (targetTiltY - currentTiltY) * ss.mouseTiltEase;
-  } else {
-    currentTiltX = 0;
-    currentTiltY = 0;
+  // Ease auto-rotation to a stop (~0.4s) when hovering/focusing a chip, dragging, or within 2s post-drag.
+  const shouldPauseAuto = isDragging || hoveredIndex !== -1 || nowMs < resumeAutoAfterMs;
+  const targetAuto = shouldPauseAuto ? 0 : 1;
+  const autoRate = targetAuto < autoRotateFactor ? ss.hoverStopEaseRate : ss.autoResumeEaseRate;
+  autoRotateFactor += (targetAuto - autoRotateFactor) * (1 - Math.exp(-autoRate * dtSec));
+  if (Math.abs(targetAuto - autoRotateFactor) < 0.002) {
+    autoRotateFactor = targetAuto;
   }
 
   // Rotation + inertia when not actively dragging.
   if (!isDragging) {
-    const decay = Math.exp(-ss.inertiaDecay * dtSec);
+    // Damp inertia slightly faster if a chip is hovered so it settles quickly for reading.
+    const decayRate = hoveredIndex !== -1 ? ss.inertiaDecay * 2.2 : ss.inertiaDecay;
+    const decay = Math.exp(-decayRate * dtSec);
     velX *= decay;
     velY *= decay;
 
@@ -342,9 +335,19 @@ function tickSphere(deltaMs: number): void {
     rotX += velX * dtSec;
     rotY += velY * dtSec;
 
-    // Resume calm slow Y auto-rotation once hover/tap is cleared.
-    if (hoveredIndex === -1) {
-      rotY += ss.autoRotateYRadPerSec * dtSec;
+    if (autoRotateFactor > 0.001) {
+      wobbleTimeSec += dtSec * autoRotateFactor;
+      // Smooth harmonic axis wobble (incommensurate frequencies, zero jumps).
+      const autoVelY =
+        ss.autoRotateYRadPerSec *
+        (1 + 0.18 * Math.sin(wobbleTimeSec * 0.37) + 0.1 * Math.cos(wobbleTimeSec * 0.618));
+      const autoVelX =
+        ss.autoWobbleXRadPerSec *
+        (Math.sin(wobbleTimeSec * 0.29 + 1.1) * 0.65 +
+          Math.cos(wobbleTimeSec * 0.471 + 2.4) * 0.35);
+
+      rotY += autoVelY * autoRotateFactor * dtSec;
+      rotX += autoVelX * autoRotateFactor * dtSec;
     }
   }
 
@@ -503,19 +506,6 @@ function setupReveal(): void {
 function bindInteractions(): void {
   if (!stageEl) return;
 
-  handleWindowPointerMove = (event: PointerEvent): void => {
-    if (event.pointerType !== 'mouse' || isMobileMode || isStaticMode || !finePointer) return;
-    const normX = (event.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
-    const normY = (event.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
-    targetTiltY = normX * CONFIG.skillSphere.mouseTiltMaxYDeg * DEG_TO_RAD;
-    targetTiltX = -normY * CONFIG.skillSphere.mouseTiltMaxXDeg * DEG_TO_RAD;
-  };
-
-  handleWindowPointerLeave = (): void => {
-    targetTiltX = 0;
-    targetTiltY = 0;
-  };
-
   handleStagePointerDown = (event: PointerEvent): void => {
     if (isStaticMode) return;
     pointerDown = true;
@@ -543,6 +533,8 @@ function bindInteractions(): void {
     }
 
     if (!isDragging) return;
+
+    resumeAutoAfterMs = performance.now() + CONFIG.skillSphere.dragResumeDelayMs;
 
     const dx = event.clientX - prevX;
     const dy = event.clientY - prevY;
@@ -575,8 +567,14 @@ function bindInteractions(): void {
       stageEl.releasePointerCapture(event.pointerId);
     }
 
+    if (wasDragging) {
+      // Resume automatic rotation ~2s after drag/touch interaction finishes (S5).
+      resumeAutoAfterMs = performance.now() + CONFIG.skillSphere.dragResumeDelayMs;
+      return;
+    }
+
     // Tap handling for touch devices (tap chip to focus/pause, tap empty area to resume).
-    if (!wasDragging && event.pointerType !== 'mouse') {
+    if (event.pointerType !== 'mouse') {
       const target = event.target as HTMLElement | null;
       const chipEl = target?.closest<HTMLLIElement>('.skill-chip');
       if (chipEl) {
@@ -588,10 +586,6 @@ function bindInteractions(): void {
     }
   };
 
-  window.addEventListener('pointermove', handleWindowPointerMove, { passive: true });
-  document.addEventListener('mouseleave', handleWindowPointerLeave);
-  window.addEventListener('blur', handleWindowPointerLeave);
-
   stageEl.addEventListener('pointerdown', handleStagePointerDown);
   stageEl.addEventListener('pointermove', handleStagePointerMove);
   stageEl.addEventListener('pointerup', handleStagePointerUp);
@@ -599,11 +593,6 @@ function bindInteractions(): void {
 }
 
 function unbindInteractions(): void {
-  if (handleWindowPointerMove) window.removeEventListener('pointermove', handleWindowPointerMove);
-  if (handleWindowPointerLeave) {
-    document.removeEventListener('mouseleave', handleWindowPointerLeave);
-    window.removeEventListener('blur', handleWindowPointerLeave);
-  }
   if (stageEl) {
     if (handleStagePointerDown) stageEl.removeEventListener('pointerdown', handleStagePointerDown);
     if (handleStagePointerMove) stageEl.removeEventListener('pointermove', handleStagePointerMove);
@@ -612,8 +601,6 @@ function unbindInteractions(): void {
       stageEl.removeEventListener('pointercancel', handleStagePointerUp);
     }
   }
-  handleWindowPointerMove = null;
-  handleWindowPointerLeave = null;
   handleStagePointerDown = null;
   handleStagePointerMove = null;
   handleStagePointerUp = null;
@@ -629,7 +616,6 @@ export function syncViewportMode(): void {
   const prevStatic = isStaticMode;
   isStaticMode = prefersReducedMotion();
   isMobileMode = window.innerWidth < CONFIG.breakpoints.mobile;
-  finePointer = window.matchMedia('(pointer: fine)').matches;
 
   if (isStaticMode) {
     teardownObservers();
@@ -657,11 +643,13 @@ export function init(): void {
   isTabHidden = document.hidden;
   isStaticMode = prefersReducedMotion();
   isMobileMode = window.innerWidth < CONFIG.breakpoints.mobile;
-  finePointer = window.matchMedia('(pointer: fine)').matches;
   rotX = ss.initialTiltXRad;
   rotY = 0;
   velX = 0;
   velY = 0;
+  autoRotateFactor = 1;
+  wobbleTimeSec = 0;
+  resumeAutoAfterMs = 0;
   hoveredIndex = -1;
   hasEnteredThisVisit = false;
   isEntering = false;
@@ -802,13 +790,17 @@ export function init(): void {
     setupObservers();
   }
   setupReveal();
-}
 
-export function update(progress: number): void {
-  lastProgress = progress;
-  if (sectionEl) {
-    sectionEl.dataset.progress = lastProgress.toFixed(3);
-  }
+  Reflect.set(stageEl, '__skillSphere', {
+    getState: () => ({
+      rotX: Number(rotX.toFixed(4)),
+      rotY: Number(rotY.toFixed(4)),
+      autoRotateFactor: Number(autoRotateFactor.toFixed(3)),
+      hoveredIndex,
+      isDragging,
+      resumeCooldownMs: Math.max(0, Math.round(resumeAutoAfterMs - performance.now())),
+    }),
+  });
 }
 
 export function destroy(): void {
@@ -819,6 +811,10 @@ export function destroy(): void {
   teardownObservers();
   stopTicker();
   unbindInteractions();
+
+  if (stageEl) {
+    Reflect.deleteProperty(stageEl, '__skillSphere');
+  }
 
   if (handleVisibilityChange) {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -838,9 +834,11 @@ export function destroy(): void {
   chips = [];
   sparkCallback = null;
   hoveredIndex = -1;
+  autoRotateFactor = 1;
+  wobbleTimeSec = 0;
+  resumeAutoAfterMs = 0;
   isNearViewport = false;
   hasEnteredThisVisit = false;
   isEntering = false;
   entranceProgress.value = 0;
-  lastProgress = 0;
 }

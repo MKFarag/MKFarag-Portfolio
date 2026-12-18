@@ -24,78 +24,70 @@ gsap.registerPlugin(ScrollTrigger);
 let lenis: Lenis | null = null;
 let lenisTicker: ((time: number) => void) | null = null;
 let introTween: gsap.core.Tween | null = null;
-let outroFaceTween: gsap.core.Tween | null = null;
-let outroFadeTween: gsap.core.Tween | null = null;
 let heroTrigger: ScrollTrigger | null = null;
-let cachedOutroEl: HTMLElement | null = null;
-let stopClipScrollListener: (() => void) | null = null;
+let outroTrigger: ScrollTrigger | null = null;
 let stopResizeListener: (() => void) | null = null;
 let stopReducedMotionListener: (() => void) | null = null;
 let removeAnchorListener: (() => void) | null = null;
+let removeFaceOffsetScrollListener: (() => void) | null = null;
+let cachedOutroEl: HTMLElement | null = null;
+let lastPortraitMouth: { x: number; y: number } | null = null;
 
 // Shared portrait state coordinated by main.ts (modules never import each other).
 const introState = { value: 0 };
-const outroFaceState = { value: 0 };
-const outroFadeState = { opacity: 1 };
 let heroDissolveProgress = 0;
 let outroReassembleProgress = 0;
+let isContactModalOpen = false;
+let isTestimonialSpotlightOpen = false;
 let isDestroyed = false;
 
-function resetOutroFaceSilently(): void {
-  outroFaceTween?.kill();
-  outroFaceTween = null;
-  outroFadeTween?.kill();
-  outroFadeTween = null;
-  outroFaceState.value = 0;
-  outroReassembleProgress = 0;
-  outroFadeState.opacity = 1;
-  outro.update(0);
-  outro.setFaceProgress(0);
+function syncModalScrollLock(): void {
+  const anyModalOpen = isContactModalOpen || isTestimonialSpotlightOpen;
+  document.documentElement.classList.toggle('is-modal-open', anyModalOpen);
+  if (anyModalOpen) {
+    lenis?.stop();
+  } else {
+    lenis?.start();
+  }
 }
 
-function syncFaceClip(): void {
+function syncFaceOffset(): void {
   if (prefersReducedMotion()) {
-    pixelEngine.setFaceClipTop(0);
+    pixelEngine.setFaceOffsetY(0);
     return;
   }
+
   const heroFace = introState.value * (1 - heroDissolveProgress);
-  if (!cachedOutroEl || outroReassembleProgress <= heroFace || outroReassembleProgress <= 0) {
-    pixelEngine.setFaceClipTop(0);
+  const outroOwnsFace = outroReassembleProgress > 0.0005 && outroReassembleProgress >= heroFace;
+  if (!outroOwnsFace) {
+    pixelEngine.setFaceOffsetY(0);
     return;
   }
-  const top = Math.round(cachedOutroEl.getBoundingClientRect().top);
-  if (top >= window.innerHeight) {
-    // Outro is completely below the viewport: reset particles silently while off-screen.
-    resetOutroFaceSilently();
-    pixelEngine.setFaceClipTop(0);
-    pixelEngine.setFaceOpacity(1);
-    pixelEngine.update(heroFace);
-    return;
+
+  cachedOutroEl ??= document.getElementById('outro');
+  const rawTop = cachedOutroEl ? cachedOutroEl.getBoundingClientRect().top : 0;
+  const offsetY = rawTop > 0 ? rawTop : 0;
+  pixelEngine.setFaceOffsetY(offsetY);
+  if (lastPortraitMouth !== null) {
+    outro.setSpeechOrigin(lastPortraitMouth.x, lastPortraitMouth.y + offsetY);
   }
-  pixelEngine.setFaceClipTop(Math.max(0, top));
 }
 
 function syncFaceProgress(): void {
   if (prefersReducedMotion()) {
-    pixelEngine.setFaceClipTop(0);
-    pixelEngine.setFaceOpacity(1);
+    pixelEngine.setFaceOffsetY(0);
     pixelEngine.update(1);
     hero.setFaceProgress(1);
     outro.setFaceProgress(1);
     return;
   }
+
   const heroFace = introState.value * (1 - heroDissolveProgress);
-  if (heroDissolveProgress < 0.9 && outroReassembleProgress > 0) {
-    resetOutroFaceSilently();
-    outro.cancel();
-  }
-  const useHero = heroFace >= outroReassembleProgress;
-  const progress = useHero ? heroFace : outroReassembleProgress;
-  pixelEngine.setFaceOpacity(useHero ? 1 : outroFadeState.opacity);
+  const progress = heroFace >= outroReassembleProgress ? heroFace : outroReassembleProgress;
+  syncFaceOffset();
   pixelEngine.update(progress);
   hero.setFaceProgress(heroFace);
   outro.setFaceProgress(outroReassembleProgress);
-  syncFaceClip();
 }
 
 function renderChrome(): void {
@@ -154,7 +146,7 @@ function startSmoothScroll(): void {
 
   lenis.on('scroll', () => {
     ScrollTrigger.update();
-    syncFaceClip();
+    syncFaceOffset();
   });
 
   // Drive Lenis from the single shared gsap.ticker rAF loop (seconds -> ms).
@@ -177,121 +169,17 @@ function stopSmoothScroll(): void {
   }
 }
 
-function enterOutroVisuals(): void {
-  if (prefersReducedMotion()) return;
-  outroFadeTween?.kill();
-  outroFadeTween = null;
-
-  // If returning while still partially faded in place, restore opacity cleanly;
-  // otherwise start a fresh organic arrival assembly from home (0 -> 1 over 1.8s).
-  if (outroReassembleProgress <= 0.01 || outroFadeState.opacity <= 0.05) {
-    outroFaceState.value = 0;
-    outroReassembleProgress = 0;
-    outroFadeState.opacity = 1;
-    outroFaceTween?.kill();
-    outroFaceTween = gsap.to(outroFaceState, {
-      value: 1,
-      duration: CONFIG.pixels.outroAssembleDurationSec,
-      ease: 'sine.inOut',
-      onUpdate: () => {
-        outroReassembleProgress = outroFaceState.value;
-        outro.update(outroReassembleProgress);
-        syncFaceProgress();
-      },
-      onComplete: () => {
-        outroFaceTween = null;
-        outroReassembleProgress = 1;
-        outro.update(1);
-        syncFaceProgress();
-      },
-    });
-    syncFaceProgress();
-    return;
-  }
-
-  outroFadeTween = gsap.to(outroFadeState, {
-    opacity: 1,
-    duration: 0.25,
-    ease: 'power2.out',
-    onUpdate: syncFaceProgress,
-    onComplete: () => {
-      outroFadeTween = null;
-      syncFaceProgress();
-    },
-  });
-
-  if (outroReassembleProgress < 0.99 && outroFaceTween === null) {
-    const remainingDur = Math.max(
-      0.3,
-      CONFIG.pixels.outroAssembleDurationSec * (1 - outroReassembleProgress),
-    );
-    outroFaceTween = gsap.to(outroFaceState, {
-      value: 1,
-      duration: remainingDur,
-      ease: 'sine.inOut',
-      onUpdate: () => {
-        outroReassembleProgress = outroFaceState.value;
-        outro.update(outroReassembleProgress);
-        syncFaceProgress();
-      },
-      onComplete: () => {
-        outroFaceTween = null;
-        outroReassembleProgress = 1;
-        outro.update(1);
-        syncFaceProgress();
-      },
-    });
-  }
-}
-
-/**
- * D3: Leaving Outro (< 35% visible) fades the portrait pixels IN PLACE (opacity only,
- * zero particle flight/scatter) over 0.4s, then silently resets particles to home while invisible.
- */
-function leaveOutroVisuals(): void {
-  if (prefersReducedMotion()) return;
-
-  // Freeze faceProgress immediately so NO particles move while fading out.
-  outroFaceTween?.kill();
-  outroFaceTween = null;
-  outroFadeTween?.kill();
-  outroFadeTween = null;
-
-  if (outroReassembleProgress <= 0.005 || outroFadeState.opacity <= 0.005) {
-    resetOutroFaceSilently();
-    syncFaceProgress();
-    return;
-  }
-
-  outroFadeTween = gsap.to(outroFadeState, {
-    opacity: 0,
-    duration: CONFIG.outro.fadeOutDurationSec,
-    ease: 'power2.out',
-    onUpdate: syncFaceProgress,
-    onComplete: () => {
-      outroFadeTween = null;
-      // Now completely invisible: silently reset particles to home state for next arrival.
-      resetOutroFaceSilently();
-      syncFaceProgress();
-    },
-  });
-}
-
 function setupScrollTriggers(): void {
   heroTrigger?.kill();
-  outroFaceTween?.kill();
-  outroFadeTween?.kill();
+  outroTrigger?.kill();
   heroTrigger = null;
-  outroFaceTween = null;
-  outroFadeTween = null;
+  outroTrigger = null;
 
   cardDeck.syncViewportMode();
 
   if (prefersReducedMotion()) {
     document.documentElement.classList.remove('is-hero-pinned');
     heroDissolveProgress = 0;
-    outroFaceState.value = 1;
-    outroFadeState.opacity = 1;
     outroReassembleProgress = 1;
     hero.update(0);
     outro.update(1);
@@ -319,8 +207,24 @@ function setupScrollTriggers(): void {
     });
   }
 
-  cachedOutroEl = document.getElementById('outro');
+  // S7.1: Scroll-linked Outro portrait assembly (0 -> 1 as outro top moves 100% -> 20%, scrub ~0.5)
+  const outroEl = document.getElementById('outro');
+  if (outroEl) {
+    outroTrigger = ScrollTrigger.create({
+      trigger: outroEl,
+      start: CONFIG.scroll.outroStart,
+      end: CONFIG.scroll.outroEnd,
+      scrub: CONFIG.scroll.outroScrub,
+      onUpdate: (self) => {
+        outroReassembleProgress = self.progress;
+        outro.update(outroReassembleProgress);
+        syncFaceProgress();
+      },
+    });
+  }
+
   heroDissolveProgress = heroTrigger?.progress ?? 0;
+  outroReassembleProgress = outroTrigger?.progress ?? 0;
   hero.update(heroDissolveProgress);
   outro.update(outroReassembleProgress);
   syncFaceProgress();
@@ -329,9 +233,6 @@ function setupScrollTriggers(): void {
 function playIntroAssembly(): void {
   introTween?.kill();
   introTween = null;
-
-  outroFaceTween?.kill();
-  outroFaceTween = null;
 
   if (prefersReducedMotion() || window.scrollY > window.innerHeight * 0.4) {
     introState.value = 1;
@@ -355,8 +256,10 @@ async function sampleAndApplyPortrait(width: number, height: number): Promise<bo
     const sampled = await imageSampler.samplePortrait(CONTENT.identity.portraitSrc, width, height);
     if (isDestroyed) return false;
     pixelEngine.setPortrait(sampled);
+    lastPortraitMouth = { x: sampled.mouthX, y: sampled.mouthY };
     hero.setSpeechOrigin(sampled.mouthX, sampled.mouthY);
     outro.setSpeechOrigin(sampled.mouthX, sampled.mouthY);
+    syncFaceOffset();
     return true;
   } catch (error) {
     console.error(error);
@@ -430,21 +333,14 @@ function init(): void {
     contactModal.open(trigger);
   });
 
-  outro.onArrivalReady(() => {
-    enterOutroVisuals();
-  });
-
-  outro.onLeaveSection(() => {
-    leaveOutroVisuals();
-  });
-
   contactModal.onOpenChange((open) => {
-    document.documentElement.classList.toggle('is-modal-open', open);
-    if (open) {
-      lenis?.stop();
-    } else {
-      lenis?.start();
-    }
+    isContactModalOpen = open;
+    syncModalScrollLock();
+  });
+
+  testimonials.onSpotlightChange((open) => {
+    isTestimonialSpotlightOpen = open;
+    syncModalScrollLock();
   });
 
   contactModal.onPixelBurst((burst) => {
@@ -473,24 +369,20 @@ function init(): void {
     pixelEngine.spawnEdgeScatter(rect);
   });
 
-  cardDeck.onTrayLandDust((point) => {
-    pixelEngine.spawnPixelBurst(point.x, point.y, point.count);
-  });
-
   skillSphere.onEntranceSpark((point) => {
     pixelEngine.spawnSphereSpark(point.x, point.y);
   });
 
   startSmoothScroll();
   bindAnchorNavigation();
+  const handleFaceOffsetScroll = (): void => {
+    syncFaceOffset();
+  };
+  window.addEventListener('scroll', handleFaceOffsetScroll, { passive: true });
+  removeFaceOffsetScrollListener = () => {
+    window.removeEventListener('scroll', handleFaceOffsetScroll);
+  };
   setupScrollTriggers();
-  const handleNativeScroll = (): void => {
-    syncFaceClip();
-  };
-  window.addEventListener('scroll', handleNativeScroll, { passive: true });
-  stopClipScrollListener = () => {
-    window.removeEventListener('scroll', handleNativeScroll);
-  };
   ScrollTrigger.sort();
   ScrollTrigger.refresh();
 
@@ -533,26 +425,24 @@ function init(): void {
 
 function destroy(): void {
   isDestroyed = true;
-  document.documentElement.classList.remove('is-hero-pinned');
+  document.documentElement.classList.remove('is-hero-pinned', 'is-modal-open');
 
   introTween?.kill();
   introTween = null;
 
-  outroFaceTween?.kill();
-  outroFaceTween = null;
-
-  outroFadeTween?.kill();
-  outroFadeTween = null;
-
   heroTrigger?.kill();
   heroTrigger = null;
-  cachedOutroEl = null;
 
-  stopClipScrollListener?.();
-  stopClipScrollListener = null;
+  outroTrigger?.kill();
+  outroTrigger = null;
 
   removeAnchorListener?.();
   removeAnchorListener = null;
+
+  removeFaceOffsetScrollListener?.();
+  removeFaceOffsetScrollListener = null;
+  cachedOutroEl = null;
+  lastPortraitMouth = null;
 
   stopResizeListener?.();
   stopResizeListener = null;
