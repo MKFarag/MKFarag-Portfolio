@@ -30,10 +30,10 @@ export const CONFIG = {
     lenisTouchMultiplier: 1.5,
     // Disable GSAP lag smoothing so ScrollTrigger stays locked to Lenis frames.
     tickerLagSmoothing: 0,
-    dissolveScrub: 1.2,
+    dissolveScrub: 1.0,
     dissolveDistanceVh: 95,
     // Scroll-linked Outro portrait assembly: 0 -> 1 as outro top moves 100% -> 20% of viewport height.
-    outroScrub: 0.5,
+    outroScrub: 0.85,
     outroStart: 'top 100%',
     outroEnd: 'top 20%',
   },
@@ -88,11 +88,11 @@ export const CONFIG = {
     faceMobileHeightRatio: 0.62,
     faceMobileCenterYRatio: 0.48,
     faceMobileOpacity: 0.24,
-    // Organic assembly / dissolve curves — deliberate, sweeping arrival.
-    introAssembleDurationSec: 2.8,
-    maxPerParticleDelay: 0.48,
-    flightArcMinPx: 36,
-    flightArcMaxPx: 130,
+    // Organic assembly / dissolve curves — calm per-particle sine ease, zero scroll desync.
+    introAssembleDurationSec: 3.4,
+    maxPerParticleDelay: 0.3,
+    flightArcMinPx: 28,
+    flightArcMaxPx: 88,
     // Desktop mouse interaction: soft grayscale glow on face, small local repel on background.
     faceGlowRadius: 76,
     faceGlowBoost: 72,
@@ -112,8 +112,8 @@ export const CONFIG = {
     mouthOffsetY: 0,
     mouthBurstSpreadX: 16,
     mouthBurstSpreadY: 7,
-    // Start speaking as the portrait finishes its organic assembly.
-    startDelaySec: 2.15,
+    // Start speaking gently as the portrait finishes its organic assembly.
+    startDelaySec: 2.6,
     // Initial cadence (~3.02s total across all 4 hero lines with full-stop beats on line 3).
     wordFlightSec: 0.3,
     wordPixelStaggerSec: 0.05,

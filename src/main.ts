@@ -35,6 +35,8 @@ let lastPortraitMouth: { x: number; y: number } | null = null;
 
 // Shared portrait state coordinated by main.ts (modules never import each other).
 const introState = { value: 0 };
+const heroDissolveState = { value: 0 };
+const outroReassembleState = { value: 0 };
 let heroDissolveProgress = 0;
 let outroReassembleProgress = 0;
 let isContactModalOpen = false;
@@ -58,7 +60,8 @@ function syncFaceOffset(): void {
   }
 
   const heroFace = introState.value * (1 - heroDissolveProgress);
-  const outroOwnsFace = outroReassembleProgress > 0.0005 && outroReassembleProgress >= heroFace;
+  // Outro ONLY owns faceOffsetY when Outro's own progress is actively driving the portrait
+  const outroOwnsFace = outroReassembleProgress > 0.0005 && outroReassembleProgress > heroFace;
   if (!outroOwnsFace) {
     pixelEngine.setFaceOffsetY(0);
     return;
@@ -170,6 +173,8 @@ function stopSmoothScroll(): void {
 }
 
 function setupScrollTriggers(): void {
+  heroTrigger?.animation?.kill();
+  outroTrigger?.animation?.kill();
   heroTrigger?.kill();
   outroTrigger?.kill();
   heroTrigger = null;
@@ -179,6 +184,8 @@ function setupScrollTriggers(): void {
 
   if (prefersReducedMotion()) {
     document.documentElement.classList.remove('is-hero-pinned');
+    heroDissolveState.value = 0;
+    outroReassembleState.value = 1;
     heroDissolveProgress = 0;
     outroReassembleProgress = 1;
     hero.update(0);
@@ -191,40 +198,52 @@ function setupScrollTriggers(): void {
 
   const heroEl = document.getElementById('hero');
   if (heroEl) {
+    heroDissolveState.value = 0;
+    const heroDissolveTween = gsap.to(heroDissolveState, {
+      value: 1,
+      ease: 'none',
+      onUpdate: () => {
+        heroDissolveProgress = heroDissolveState.value;
+        hero.update(heroDissolveProgress);
+        syncFaceProgress();
+      },
+    });
     heroTrigger = ScrollTrigger.create({
       trigger: heroEl,
       start: 'top top',
       end: () => `+=${Math.round(window.innerHeight * (CONFIG.scroll.dissolveDistanceVh / 100))}`,
       pin: true,
       scrub: CONFIG.scroll.dissolveScrub,
+      animation: heroDissolveTween,
       anticipatePin: 1,
       refreshPriority: 10,
-      onUpdate: (self) => {
-        heroDissolveProgress = self.progress;
-        hero.update(heroDissolveProgress);
-        syncFaceProgress();
-      },
     });
   }
 
-  // S7.1: Scroll-linked Outro portrait assembly (0 -> 1 as outro top moves 100% -> 20%, scrub ~0.5)
+  // Scroll-linked Outro portrait assembly with REAL GSAP scrub smoothing (0 -> 1 as outro top moves 100% -> 20%)
   const outroEl = document.getElementById('outro');
   if (outroEl) {
+    outroReassembleState.value = 0;
+    const outroAssembleTween = gsap.to(outroReassembleState, {
+      value: 1,
+      ease: 'none',
+      onUpdate: () => {
+        outroReassembleProgress = outroReassembleState.value;
+        outro.update(outroReassembleProgress);
+        syncFaceProgress();
+      },
+    });
     outroTrigger = ScrollTrigger.create({
       trigger: outroEl,
       start: CONFIG.scroll.outroStart,
       end: CONFIG.scroll.outroEnd,
       scrub: CONFIG.scroll.outroScrub,
-      onUpdate: (self) => {
-        outroReassembleProgress = self.progress;
-        outro.update(outroReassembleProgress);
-        syncFaceProgress();
-      },
+      animation: outroAssembleTween,
     });
   }
 
-  heroDissolveProgress = heroTrigger?.progress ?? 0;
-  outroReassembleProgress = outroTrigger?.progress ?? 0;
+  heroDissolveProgress = heroDissolveState.value;
+  outroReassembleProgress = outroReassembleState.value;
   hero.update(heroDissolveProgress);
   outro.update(outroReassembleProgress);
   syncFaceProgress();
@@ -243,10 +262,11 @@ function playIntroAssembly(): void {
   introState.value = 0;
   syncFaceProgress();
 
+  // Linear tween avoids double-easing on top of per-particle sine-in-out in pixelEngine.
   introTween = gsap.to(introState, {
     value: 1,
     duration: CONFIG.pixels.introAssembleDurationSec,
-    ease: 'sine.inOut',
+    ease: 'none',
     onUpdate: syncFaceProgress,
   });
 }
@@ -430,9 +450,11 @@ function destroy(): void {
   introTween?.kill();
   introTween = null;
 
+  heroTrigger?.animation?.kill();
   heroTrigger?.kill();
   heroTrigger = null;
 
+  outroTrigger?.animation?.kill();
   outroTrigger?.kill();
   outroTrigger = null;
 

@@ -100,7 +100,7 @@ let isPaused = false;
 let reducedMotion = false;
 let finePointer = false;
 
-// Driven externally via update(progress)
+// Driven directly via update(progress) from GSAP ScrollTrigger/intro tween (zero scroll desync)
 let faceProgress = 0;
 
 // Desktop pointer state
@@ -456,10 +456,8 @@ function updateFaceAndDraw(timeSec: number, dtSec: number): void {
       if (raw <= 0) continue;
 
       const local = raw >= 1 ? 1 : raw;
-      const eased =
-        local < 0.5
-          ? 4 * local * local * local
-          : 1 - Math.pow(-2 * local + 2, 3) * 0.5;
+      // Smooth sine-in-out (peak speed 1.57x vs 3.0x cubic) keeps long-distance flights calm and fluid.
+      const eased = 0.5 - 0.5 * Math.cos(Math.PI * local);
 
       const hx = faceHomeX[i] ?? 0;
       const hy = faceHomeY[i] ?? 0;
