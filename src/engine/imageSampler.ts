@@ -144,11 +144,11 @@ function processGrayscaleLuminance(
     gray += p.edgeRimBoost * rimStrength;
   }
 
-  // Smooth dithered fade along the bottom suit crop so it blends naturally into #050505.
+  // Smooth dithered fade along the lower suit so it dissolves cleanly into #050505 before the viewport bottom.
   if (ny > p.bottomFadeStartY) {
-    const fadeT = smoothstep(1.0, p.bottomFadeStartY, ny);
+    const fadeT = smoothstep(0.95, p.bottomFadeStartY, ny);
     const dither = (((Math.sin(nx * 127.1 + ny * 311.7) * 43758.5453) % 1) + 1) % 1;
-    const factor = clamp(fadeT * (0.85 + dither * 0.25), 0.05, 1);
+    const factor = clamp(fadeT * (0.8 + dither * 0.26), 0, 1);
     gray = 5 + (gray - 5) * factor;
   }
 

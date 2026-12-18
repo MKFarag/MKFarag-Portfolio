@@ -3,6 +3,7 @@ import gsap from 'gsap';
 import { CONFIG } from '../config';
 import { CONTENT, type SkillItem } from '../content';
 import { prefersReducedMotion } from '../utils/reducedMotion';
+import { createReveal, type RevealHandle } from '../utils/reveal';
 
 export interface SphereSparkPoint {
   readonly x: number;
@@ -27,11 +28,13 @@ const DEG_TO_RAD = Math.PI / 180;
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
 
 let sectionEl: HTMLElement | null = null;
+let headerEl: HTMLElement | null = null;
 let stageEl: HTMLElement | null = null;
 let listEl: HTMLUListElement | null = null;
+let educationEl: HTMLParagraphElement | null = null;
 
 let chips: SphereChip[] = [];
-let radiusPx: number = CONFIG.skillSphere.baseRadiusDesktop;
+let radiusPx = 235;
 
 let isStaticMode = false;
 let isMobileMode = false;
@@ -40,6 +43,8 @@ let isNearViewport = false;
 let isTabHidden = false;
 let hasEnteredThisVisit = false;
 let isEntering = false;
+const entranceProgress = { value: 0 };
+let entranceTween: gsap.core.Tween | null = null;
 let entranceElapsedSec = 0;
 let maxEntranceDurationSec = 0;
 let lastProgress = 0;
@@ -68,7 +73,7 @@ let prevY = 0;
 
 let tickerFn: ((_time: number, deltaMs: number) => void) | null = null;
 let activeObserver: IntersectionObserver | null = null;
-let entranceObserver: IntersectionObserver | null = null;
+let revealHandle: RevealHandle | null = null;
 let sparkCallback: ((point: SphereSparkPoint) => void) | null = null;
 
 let handleVisibilityChange: (() => void) | null = null;
@@ -212,13 +217,15 @@ function computeSphereRadius(): number {
   const ss = CONFIG.skillSphere;
   const count = CONTENT.skillsSection.skills.length;
   const countScale = Math.sqrt(Math.max(1, count) / ss.referenceSkillCount);
-  const base = (isMobileMode ? ss.baseRadiusMobile : ss.baseRadiusDesktop) * countScale;
+  const vmin = Math.min(window.innerWidth, window.innerHeight);
+  const base =
+    (isMobileMode ? ss.baseRadiusMobile : vmin * ss.desktopRadiusVminRatio) * countScale;
 
   const stageW = stageEl?.clientWidth || window.innerWidth;
-  const stageH = stageEl?.clientHeight || (isMobileMode ? 380 : 540);
+  const stageH = stageEl?.clientHeight || (isMobileMode ? 380 : Math.round(vmin * 0.74));
   // Leave room for chip half-widths on 360-414px screens so edge chips never clip horizontally.
-  const maxW = isMobileMode ? Math.max(82, stageW * 0.5 - 66) : stageW * 0.35;
-  const maxH = stageH * (isMobileMode ? 0.38 : 0.41);
+  const maxW = isMobileMode ? Math.max(82, stageW * 0.5 - 66) : stageW * 0.42;
+  const maxH = stageH * (isMobileMode ? 0.38 : 0.42);
 
   return Math.max(82, Math.round(Math.min(base, maxW, maxH)));
 }
@@ -314,14 +321,6 @@ function tickSphere(deltaMs: number): void {
   const ss = CONFIG.skillSphere;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
 
-  // Advance staggered center-out entrance.
-  if (isEntering) {
-    entranceElapsedSec += dtSec;
-    if (entranceElapsedSec >= maxEntranceDurationSec) {
-      isEntering = false;
-    }
-  }
-
   // Subtle eased desktop mouse tilt.
   if (finePointer && !isMobileMode) {
     currentTiltX += (targetTiltX - currentTiltX) * ss.mouseTiltEase;
@@ -368,23 +367,51 @@ function stopTicker(): void {
 }
 
 function triggerEntrance(): void {
-  if (isStaticMode || hasEnteredThisVisit) return;
+  if (isStaticMode) return;
+  if (hasEnteredThisVisit && !isEntering) return;
 
+  isNearViewport = true;
+  startTicker();
+  const isResuming = hasEnteredThisVisit && isEntering;
   hasEnteredThisVisit = true;
   isEntering = true;
-  entranceElapsedSec = 0;
+  entranceTween?.kill();
+  if (!isResuming) {
+    entranceProgress.value = 0;
+    entranceElapsedSec = 0;
+  }
   setHoveredChip(-1);
 
-  if (sparkCallback && stageEl) {
+  if (!isResuming && sparkCallback && stageEl) {
     const rect = stageEl.getBoundingClientRect();
     sparkCallback({
       x: rect.left + rect.width * 0.5,
       y: rect.top + rect.height * 0.5,
     });
   }
+
+  entranceTween = gsap.to(entranceProgress, {
+    value: 1,
+    duration: Math.max(0.15, CONFIG.reveal.duration * (1 - entranceProgress.value)),
+    ease: CONFIG.reveal.ease,
+    onUpdate: () => {
+      entranceElapsedSec = entranceProgress.value * maxEntranceDurationSec;
+      renderSphereChips(0.016);
+    },
+    onComplete: () => {
+      entranceTween = null;
+      entranceProgress.value = 1;
+      entranceElapsedSec = maxEntranceDurationSec;
+      isEntering = false;
+      renderSphereChips(0.016);
+    },
+  });
 }
 
 function resetForReplay(): void {
+  entranceTween?.kill();
+  entranceTween = null;
+  entranceProgress.value = 0;
   hasEnteredThisVisit = false;
   isEntering = false;
   entranceElapsedSec = 0;
@@ -419,7 +446,7 @@ function setupObservers(): void {
 
   const ss = CONFIG.skillSphere;
 
-  // Pause shared ticker and reset entrance when far off-screen to save CPU and replay on return.
+  // Pause shared ticker when far off-screen to save CPU without resetting revealed state.
   activeObserver = new IntersectionObserver(
     (entries) => {
       const entry = entries[0];
@@ -431,7 +458,6 @@ function setupObservers(): void {
         renderSphereChips(0.016);
       } else {
         stopTicker();
-        resetForReplay();
       }
     },
     {
@@ -440,28 +466,38 @@ function setupObservers(): void {
     },
   );
   activeObserver.observe(sectionEl);
-
-  // Trigger center-out entrance once ~30% of the section is in view.
-  entranceObserver = new IntersectionObserver(
-    (entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      if (entry.isIntersecting && entry.intersectionRatio >= ss.entranceVisibleRatio) {
-        isNearViewport = true;
-        startTicker();
-        triggerEntrance();
-      }
-    },
-    { threshold: [0, ss.entranceVisibleRatio, 0.5] },
-  );
-  entranceObserver.observe(sectionEl);
 }
 
 function teardownObservers(): void {
   activeObserver?.disconnect();
   activeObserver = null;
-  entranceObserver?.disconnect();
-  entranceObserver = null;
+}
+
+function setupReveal(): void {
+  revealHandle?.destroy();
+  revealHandle = null;
+  if (!sectionEl || !headerEl || !stageEl || !educationEl) return;
+
+  revealHandle = createReveal({
+    trigger: sectionEl,
+    targets: [headerEl, stageEl, educationEl],
+    onEnter: () => {
+      if (!isStaticMode) {
+        triggerEntrance();
+      }
+    },
+    onReverseStart: () => {
+      if (!isStaticMode) {
+        entranceTween?.kill();
+        entranceTween = null;
+      }
+    },
+    onReverseComplete: () => {
+      if (!isStaticMode) {
+        resetForReplay();
+      }
+    },
+  });
 }
 
 function bindInteractions(): void {
@@ -607,6 +643,7 @@ export function syncViewportMode(): void {
   if (prevStatic !== isStaticMode) {
     resetForReplay();
     setupObservers();
+    setupReveal();
   } else {
     renderSphereChips(0.016);
   }
@@ -635,6 +672,7 @@ export function init(): void {
 
   const header = document.createElement('div');
   header.className = 'skills__header';
+  headerEl = header;
 
   const headerMain = document.createElement('div');
   headerMain.className = 'skills__header-main';
@@ -653,10 +691,16 @@ export function init(): void {
   // Expose all chip typography & colour tokens directly from CONFIG.skillSphere.
   stageEl.style.setProperty('--chip-bg', ss.chipBg);
   stageEl.style.setProperty('--chip-hl-bg', ss.highlightedBg);
-  stageEl.style.setProperty('--chip-hl-size', `${ss.highlightedFontSizePx}px`);
+  stageEl.style.setProperty(
+    '--chip-hl-size',
+    `clamp(${ss.highlightedFontSizePx}px, ${ss.highlightedFontVmin}vmin, ${ss.highlightedFontMaxPx}px)`,
+  );
   stageEl.style.setProperty('--chip-hl-weight', String(ss.highlightedFontWeight));
   stageEl.style.setProperty('--chip-hl-color', ss.highlightedTextColor);
-  stageEl.style.setProperty('--chip-reg-size', `${ss.regularFontSizePx}px`);
+  stageEl.style.setProperty(
+    '--chip-reg-size',
+    `clamp(${ss.regularFontSizePx}px, ${ss.regularFontVmin}vmin, ${ss.regularFontMaxPx}px)`,
+  );
   stageEl.style.setProperty('--chip-reg-weight', String(ss.regularFontWeight));
   stageEl.style.setProperty('--chip-reg-color', ss.regularTextColor);
   stageEl.style.setProperty('--chip-reg-border', ss.regularBorderColor);
@@ -720,13 +764,14 @@ export function init(): void {
     Math.max(0, chips.length - 1) * ss.entranceStaggerSec + ss.entranceDurationSec;
 
   // Quiet single-line education strip under the skill sphere (wraps into separate lines on mobile).
-  const educationEl = document.createElement('p');
-  educationEl.className = 'skills__education';
+  const eduEl = document.createElement('p');
+  eduEl.className = 'skills__education';
+  educationEl = eduEl;
 
   const eduPrefix = document.createElement('span');
   eduPrefix.className = 'skills__edu-prefix';
   eduPrefix.textContent = CONTENT.skillsSection.education.prefix;
-  educationEl.appendChild(eduPrefix);
+  eduEl.appendChild(eduPrefix);
 
   CONTENT.skillsSection.education.items.forEach((itemText, idx) => {
     if (idx > 0) {
@@ -734,16 +779,16 @@ export function init(): void {
       sep.className = 'skills__edu-sep';
       sep.setAttribute('aria-hidden', 'true');
       sep.textContent = '·';
-      educationEl.appendChild(sep);
+      eduEl.appendChild(sep);
     }
     const itemSpan = document.createElement('span');
     itemSpan.className = 'skills__edu-item';
     itemSpan.textContent = itemText;
-    educationEl.appendChild(itemSpan);
+    eduEl.appendChild(itemSpan);
   });
 
   stageEl.appendChild(listEl);
-  container.append(header, stageEl, educationEl);
+  container.append(header, stageEl, eduEl);
   sectionEl.replaceChildren(container);
 
   handleVisibilityChange = (): void => {
@@ -756,6 +801,7 @@ export function init(): void {
   if (!isStaticMode) {
     setupObservers();
   }
+  setupReveal();
 }
 
 export function update(progress: number): void {
@@ -766,6 +812,10 @@ export function update(progress: number): void {
 }
 
 export function destroy(): void {
+  revealHandle?.destroy();
+  revealHandle = null;
+  entranceTween?.kill();
+  entranceTween = null;
   teardownObservers();
   stopTicker();
   unbindInteractions();
@@ -781,13 +831,16 @@ export function destroy(): void {
   }
 
   sectionEl = null;
+  headerEl = null;
   stageEl = null;
   listEl = null;
+  educationEl = null;
   chips = [];
   sparkCallback = null;
   hoveredIndex = -1;
   isNearViewport = false;
   hasEnteredThisVisit = false;
   isEntering = false;
+  entranceProgress.value = 0;
   lastProgress = 0;
 }

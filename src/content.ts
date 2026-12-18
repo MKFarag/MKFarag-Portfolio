@@ -243,15 +243,4 @@ export const CONTENT = {
     cooldownPrefix: 'Message recently sent. Please wait',
     cooldownSuffix: 's before sending another.',
   },
-  ruler: {
-    scrollbarAriaLabel: 'Page position',
-    navAriaLabel: 'Sections',
-    sections: [
-      { id: 'hero', label: 'HELLO', navLabel: 'Hello' },
-      { id: 'projects', label: 'WORK', navLabel: 'Work' },
-      { id: 'skills', label: 'STACK', navLabel: 'Stack' },
-      { id: 'testimonials', label: 'PEOPLE', navLabel: 'People' },
-      { id: 'outro', label: 'CONTACT', navLabel: 'Contact' },
-    ] as const,
-  },
 } as const;

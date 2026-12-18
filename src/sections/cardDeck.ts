@@ -1,5 +1,4 @@
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
@@ -9,9 +8,8 @@ import {
   type Project,
   type ProjectCategoryId,
 } from '../projects';
+import { createReveal, type RevealHandle } from '../utils/reveal';
 import type { Projects3DHandle } from './projectsScene3d';
-
-gsap.registerPlugin(ScrollTrigger);
 
 export interface CardScatterRect {
   readonly left: number;
@@ -320,8 +318,8 @@ function mountDesktop3DScene(): () => void {
   let loadStarted = false;
   let sceneHandle: Projects3DHandle | null = null;
   let fallbackCleanup: (() => void) | null = null;
-  let revealProgress = 0;
-  let exitProgress = 0;
+  const sceneProgress = { value: 0 };
+  let sceneTween: gsap.core.Tween | null = null;
 
   const stageEl = document.createElement('div');
   stageEl.className = 'projects-3d-stage';
@@ -352,137 +350,49 @@ function mountDesktop3DScene(): () => void {
   root.classList.add('projects--3d');
   root.replaceChildren(header, stageEl, footerContainer);
 
-  function applyVisibilityAndTransition(): void {
-    const p = clamp(revealProgress, 0, 1);
-    const ex = clamp(exitProgress, 0, 1);
-    const exitEased = ex * ex * (3 - 2 * ex);
-    const exitAlpha = 1 - exitEased;
-    const exitDriftY = -exitEased * cfg.exitDriftYPx;
-
-    root.dataset.buildProgress = p.toFixed(3);
-    root.dataset.exitProgress = ex.toFixed(3);
-
-    if (p <= 0.001 || exitAlpha <= 0.005) {
-      const hiddenY = p <= 0.001 ? cfg.revealHeaderOffsetYPx : exitDriftY;
-      header.style.visibility = 'hidden';
-      header.style.opacity = '0';
-      header.style.transform = `translate3d(0px, ${hiddenY.toFixed(2)}px, 0px)`;
-
-      stageEl.style.visibility = 'hidden';
-      stageEl.style.opacity = '0';
-      stageEl.style.filter = 'none';
-      stageEl.style.pointerEvents = 'none';
-
-      footerContainer.style.visibility = 'hidden';
-      footerContainer.style.opacity = '0';
-      footerContainer.style.pointerEvents = 'none';
-
-      sceneHandle?.setRevealProgress(p);
-      return;
-    }
-
-    // Heading pops in first as the section top enters the viewport
-    const headingRaw = clamp(p / 0.42, 0, 1);
-    const headingP = headingRaw * headingRaw * (3 - 2 * headingRaw);
-    const headingY = (1 - headingP) * cfg.revealHeaderOffsetYPx + exitDriftY;
-    const headingOp = headingP * exitAlpha;
-
-    header.style.visibility = 'visible';
-    header.style.opacity = headingOp.toFixed(3);
-    header.style.transform =
-      headingP >= 0.998 && Math.abs(exitDriftY) < 0.05
-        ? 'none'
-        : `translate3d(0px, ${headingY.toFixed(2)}px, 0px)`;
-
-    // 3D boxes sit in the lower half of the stage: smoothstep enter/exit makes the fade unmistakable
-    const stageRaw = clamp(
-      (p - cfg.revealStageStartFrac) / Math.max(0.1, 1 - cfg.revealStageStartFrac),
-      0,
-      1,
-    );
-    const stageP = stageRaw * stageRaw * (3 - 2 * stageRaw);
-    const stageVisible = stageP > 0.002 && exitAlpha > 0.005;
-    const stageRiseY = (1 - stageP) * cfg.revealStageRisePx + exitDriftY;
-    const enterScale = lerp(cfg.revealStartScale, 1, stageP);
-    const exitScale = lerp(1, cfg.revealStartScale, exitEased);
-    const stageScale = enterScale * exitScale;
-    const stageOp = stageP * exitAlpha;
-    const blurPx = Math.max(1 - stageP, exitEased) * cfg.revealStartBlurPx;
-
-    if (!stageVisible) {
-      stageEl.style.visibility = 'hidden';
-      stageEl.style.opacity = '0';
-      stageEl.style.filter = 'none';
-      stageEl.style.pointerEvents = 'none';
-    } else {
-      stageEl.style.visibility = 'visible';
-      stageEl.style.opacity = stageOp.toFixed(3);
-      stageEl.style.transform =
-        stageP >= 0.998 && exitEased <= 0.002
-          ? 'none'
-          : `translate3d(0px, ${stageRiseY.toFixed(2)}px, 0px) scale(${stageScale.toFixed(4)})`;
-      stageEl.style.filter = blurPx > 0.08 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
-      stageEl.style.pointerEvents = stageRaw >= 0.35 && exitAlpha >= 0.35 ? 'auto' : 'none';
-    }
-
-    footerContainer.style.visibility = stageVisible ? 'visible' : 'hidden';
-    footerContainer.style.opacity = stageVisible ? stageOp.toFixed(3) : '0';
-    footerContainer.style.transform =
-      Math.abs(exitDriftY) < 0.05 ? 'none' : `translate3d(0px, ${exitDriftY.toFixed(2)}px, 0px)`;
-    footerContainer.style.pointerEvents = stageRaw >= 0.35 && exitAlpha >= 0.35 ? 'auto' : 'none';
-
-    sceneHandle?.setRevealProgress(stageRaw);
+  function syncSceneProgress(): void {
+    sceneHandle?.setRevealProgress(sceneProgress.value);
   }
+
+  function tweenSceneProgress(target: number, durationSec: number): void {
+    sceneTween?.kill();
+    sceneTween = gsap.to(sceneProgress, {
+      value: target,
+      duration: durationSec,
+      ease: CONFIG.reveal.ease,
+      onUpdate: syncSceneProgress,
+      onComplete: () => {
+        sceneTween = null;
+        sceneProgress.value = target;
+        syncSceneProgress();
+      },
+    });
+  }
+
+  const revealHandle: RevealHandle = createReveal({
+    trigger: root,
+    targets: [heading, hintEl, stageEl],
+    syncedTargets: [footerContainer],
+    onEnter: () => {
+      tweenSceneProgress(1, CONFIG.reveal.duration);
+    },
+    onReverseStart: () => {
+      tweenSceneProgress(0, CONFIG.reveal.reverseDuration);
+    },
+  });
 
   function switchToStaticFallback(): void {
     if (isCleanedUp) return;
+    sceneTween?.kill();
+    sceneTween = null;
+    revealHandle.destroy();
     sceneHandle?.destroy();
     sceneHandle = null;
-    revealTrigger.kill();
-    exitTrigger.kill();
     lazyObserver.disconnect();
     window.removeEventListener('scroll', handleLazyScrollArm);
     liveRegion.cleanup();
     fallbackCleanup = mountReducedStaticGrid();
   }
-
-  // Scrubbed reversible ScrollTrigger for build-in (unpainted before entry, matches Testimonials feel)
-  const revealTrigger = ScrollTrigger.create({
-    trigger: root,
-    start: cfg.revealStart,
-    end: cfg.revealEnd,
-    scrub: cfg.revealScrub,
-    refreshPriority: 0,
-    onUpdate: (self) => {
-      revealProgress = clamp(self.progress, 0, 1);
-      applyVisibilityAndTransition();
-    },
-    onRefresh: (self) => {
-      revealProgress = clamp(self.progress, 0, 1);
-      applyVisibilityAndTransition();
-    },
-  });
-
-  // Scrubbed reversible ScrollTrigger for fade-out when scrolling down into Skills
-  const exitTrigger = ScrollTrigger.create({
-    trigger: root,
-    start: cfg.exitStart,
-    end: cfg.exitEnd,
-    scrub: cfg.exitScrub,
-    refreshPriority: -1,
-    onUpdate: (self) => {
-      exitProgress = clamp(self.progress, 0, 1);
-      applyVisibilityAndTransition();
-    },
-    onRefresh: (self) => {
-      exitProgress = clamp(self.progress, 0, 1);
-      applyVisibilityAndTransition();
-    },
-  });
-
-  revealProgress = clamp(revealTrigger.progress, 0, 1);
-  exitProgress = clamp(exitTrigger.progress, 0, 1);
-  applyVisibilityAndTransition();
 
   // Dynamically import Three.js scene ONLY when within ~1.5 viewports
   const loadScene = (): void => {
@@ -507,7 +417,7 @@ function mountDesktop3DScene(): () => void {
         });
         if (!handle) return;
         sceneHandle = handle;
-        applyVisibilityAndTransition();
+        syncSceneProgress();
         activeResizeSync = () => {
           sceneHandle?.resize();
         };
@@ -561,17 +471,16 @@ function mountDesktop3DScene(): () => void {
   return () => {
     isCleanedUp = true;
     activeResizeSync = null;
+    sceneTween?.kill();
+    sceneTween = null;
     window.removeEventListener('scroll', handleLazyScrollArm);
     lazyObserver.disconnect();
-    revealTrigger.kill();
-    exitTrigger.kill();
+    revealHandle.destroy();
     liveRegion.cleanup();
     sceneHandle?.destroy();
     sceneHandle = null;
     fallbackCleanup?.();
     fallbackCleanup = null;
-    delete root.dataset.buildProgress;
-    delete root.dataset.exitProgress;
     root.classList.remove('projects--3d');
     root.replaceChildren();
   };
@@ -870,8 +779,8 @@ function mountMobileSingleDeck(): () => void {
           moveCardToLayer(record, 'overlay');
           const u = easeInOutCubic((t - cd.liftPhaseEnd) / (1 - cd.liftPhaseEnd));
 
-          if (u >= 0.999) {
-            record.el.style.transform = 'translate3d(0px, 0px, 0px) scale(1)';
+          if (state === 'open' && t >= 1) {
+            record.el.style.transform = 'none';
             record.el.style.zIndex = '50';
             record.el.style.pointerEvents = 'auto';
             record.frontEl.style.opacity = '1';
@@ -1422,103 +1331,15 @@ function mountMobileSingleDeck(): () => void {
   renderDeckFrame();
   activeResizeSync = renderDeckFrame;
 
-  // Scrubbed reversible scroll enter & exit (mobile only): matches Testimonials enter/exit feel, strictly NO blur.
-  let mobileBuildProgress = 0;
-  let mobileExitProgress = 0;
-
-  const applyMobileTransition = (): void => {
-    const p = clamp(mobileBuildProgress, 0, 1);
-    const ex = clamp(mobileExitProgress, 0, 1);
-    const exitEased = ex * ex * (3 - 2 * ex);
-    const exitAlpha = 1 - exitEased;
-    const exitDriftY = -exitEased * cd.scene3d.exitDriftYPx;
-    const hidden = p <= 0.004 || exitAlpha <= 0.005;
-
-    root.dataset.buildProgress = p.toFixed(3);
-    root.dataset.exitProgress = ex.toFixed(3);
-
-    if (hidden) {
-      const hiddenY = p <= 0.004 ? 24 : exitDriftY;
-      const hiddenTf = `translate3d(0px, ${hiddenY.toFixed(1)}px, 0px)`;
-      for (const el of [header, catBarEl, stageEl, buttonsRowEl, moreLink]) {
-        el.style.visibility = 'hidden';
-        el.style.opacity = '0';
-        el.style.transform = hiddenTf;
-        el.style.pointerEvents = 'none';
-      }
-      seoCatalog.style.visibility = 'hidden';
-      return;
-    }
-
-    const headRaw = clamp(p / 0.55, 0, 1);
-    const headP = headRaw * headRaw * (3 - 2 * headRaw);
-    const headY = (1 - headP) * 28 + exitDriftY;
-    const headOp = headP * exitAlpha;
-    header.style.visibility = 'visible';
-    header.style.opacity = headOp.toFixed(3);
-    header.style.transform =
-      headP >= 0.995 && Math.abs(exitDriftY) < 0.05 ? '' : `translate3d(0px, ${headY.toFixed(1)}px, 0px)`;
-    header.style.pointerEvents = '';
-
-    const bodyP = p * p * (3 - 2 * p);
-    const bodyY = (1 - bodyP) * 56 + exitDriftY;
-    const bodyScale = lerp(0.9, 1, bodyP) * lerp(1, 0.92, exitEased);
-    const bodyOp = bodyP * exitAlpha;
-    const bodySettled = bodyP >= 0.995 && exitEased <= 0.002;
-    const bodyTf = bodySettled
-      ? ''
-      : `translate3d(0px, ${bodyY.toFixed(1)}px, 0px) scale(${bodyScale.toFixed(4)})`;
-    const bodyPtr = p >= 0.35 && exitAlpha >= 0.35 ? '' : 'none';
-
-    for (const el of [catBarEl, stageEl, buttonsRowEl, moreLink]) {
-      el.style.visibility = 'visible';
-      el.style.opacity = bodyOp.toFixed(3);
-      el.style.transform = bodyTf;
-      el.style.pointerEvents = bodyPtr;
-    }
-    seoCatalog.style.visibility = 'visible';
-  };
-
-  const mobileRevealTrigger = ScrollTrigger.create({
+  const revealHandle: RevealHandle = createReveal({
     trigger: root,
-    start: 'top 88%',
-    end: 'top 36%',
-    scrub: 0.6,
-    refreshPriority: 0,
-    onUpdate: (self) => {
-      mobileBuildProgress = clamp(self.progress, 0, 1);
-      applyMobileTransition();
-    },
-    onRefresh: (self) => {
-      mobileBuildProgress = clamp(self.progress, 0, 1);
-      applyMobileTransition();
-    },
+    targets: [heading, hint, stageEl],
+    syncedTargets: [catBarEl, buttonsRowEl, moreLink],
   });
-
-  const mobileExitTrigger = ScrollTrigger.create({
-    trigger: root,
-    start: cd.scene3d.exitStart,
-    end: cd.scene3d.exitEnd,
-    scrub: cd.scene3d.exitScrub,
-    refreshPriority: -1,
-    onUpdate: (self) => {
-      mobileExitProgress = clamp(self.progress, 0, 1);
-      applyMobileTransition();
-    },
-    onRefresh: (self) => {
-      mobileExitProgress = clamp(self.progress, 0, 1);
-      applyMobileTransition();
-    },
-  });
-
-  mobileBuildProgress = clamp(mobileRevealTrigger.progress, 0, 1);
-  mobileExitProgress = clamp(mobileExitTrigger.progress, 0, 1);
-  applyMobileTransition();
 
   return () => {
     activeResizeSync = null;
-    mobileRevealTrigger.kill();
-    mobileExitTrigger.kill();
+    revealHandle.destroy();
     killActiveTween();
     killSwapTimeline();
     cancelAutoDemoTimer();
@@ -1529,8 +1350,6 @@ function mountMobileSingleDeck(): () => void {
     document.removeEventListener('keydown', handleDocumentKeyDown);
     document.removeEventListener('pointerdown', handleDocumentPointerDown);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
-    delete root.dataset.buildProgress;
-    delete root.dataset.exitProgress;
     root.classList.remove('projects--mobile');
     root.replaceChildren();
   };
@@ -1617,7 +1436,13 @@ function mountReducedStaticGrid(): () => void {
 
   activeResizeSync = null;
 
+  const revealHandle: RevealHandle = createReveal({
+    trigger: root,
+    targets: [heading, groupsWrap, moreLink],
+  });
+
   return () => {
+    revealHandle.destroy();
     root.classList.remove('projects--static');
     root.replaceChildren();
   };

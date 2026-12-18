@@ -30,12 +30,13 @@ npm run preview        # serves dist/ locally
 
 | File | Purpose |
 |---|---|
-| `src/content.ts` | Single source of truth for all UI copy, navigation, skills, education strip, outro lines, ruler labels, and contact form strings |
+| `src/content.ts` | Single source of truth for all UI copy, navigation, skills, education strip, outro lines, and contact form strings |
 | `src/projects.ts` | Shared projects & categories data (`{ id, category, title, description, links: { repo?, live? } }`); categories auto-hide when empty |
-| `src/config.ts` | All visual, timing, particle, 3D scene/deck, skill sphere, coverflow, ruler, and contact form tunables |
+| `src/config.ts` | All visual, timing, reveal, particle, 3D scene/deck, skill sphere, coverflow, and contact form tunables |
 | `src/testimonials.ts` | Testimonials array (`{ quote, name, role, link? }`); leave empty (`[]`) to hide the section automatically |
-| `src/sections/projectsScene3d.ts` | Lazy-loaded desktop Three.js horizontal carousel, archive folders, 3D reading card, and tray (dynamically imported near viewport) |
-| `src/sections/pageRuler.ts` | Fixed desktop 60px scroll ruler with overview mode & letter-by-letter section titles; thin 2px progress bar on mobile |
+| `src/sections/projectsScene3d.ts` | Lazy-loaded desktop Three.js horizontal carousel, archive folders, layered 3D project cards, and tray (dynamically imported near viewport) |
+| `src/utils/reveal.ts` | Shared time-based ScrollTrigger reveal helper used by every section |
+| `src/utils/wordSpeech.ts` | Shared spoken-from-mouth word-pixel burst state machine (`idle`/`speaking`/`done` + `cancel()`) |
 | `src/utils/contactApi.ts` | Isolated contact submission adapter (reads `import.meta.env.VITE_WEB3FORMS_KEY`) |
 | `public/portrait.png` | Transparent portrait cutout sampled by `src/engine/imageSampler.ts` |
 | `public/cv.pdf` | Resume file downloaded as `Mohamed_Khaled_CV.pdf` |

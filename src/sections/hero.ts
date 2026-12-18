@@ -36,7 +36,7 @@ function cancelPendingReplay(): void {
 }
 
 function maybeScheduleReplay(): void {
-  if (prefersReducedMotion() || !needsReplay || !speech || speech.isActive()) {
+  if (prefersReducedMotion() || !needsReplay || !speech || speech.getState() !== 'idle') {
     cancelPendingReplay();
     return;
   }
@@ -60,7 +60,7 @@ function maybeScheduleReplay(): void {
       !prefersReducedMotion() &&
       needsReplay &&
       speech &&
-      !speech.isActive() &&
+      speech.getState() === 'idle' &&
       currentDissolveProgress <= 0.004 &&
       currentFaceProgress >= 0.995 &&
       window.scrollY <= 8
@@ -218,8 +218,9 @@ export function update(progress: number): void {
   currentDissolveProgress = clamped;
 
   if (!prefersReducedMotion() && speech) {
-    if (clamped > 0.04 && speech.isActive()) {
-      completeSpeechImmediately();
+    if (clamped > 0.04 && speech.getState() === 'speaking') {
+      speech.cancel();
+      needsReplay = true;
     }
 
     if (clamped >= CONFIG.heroSpeech.dissolveResetProgress && !needsReplay) {

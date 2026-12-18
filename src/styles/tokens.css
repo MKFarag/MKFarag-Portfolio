@@ -39,8 +39,8 @@
   --text-sm: 0.875rem;     /* 14px */
   --text-base: 1rem;       /* 16px */
   --text-lg: 1.125rem;     /* 18px */
-  --text-xl: clamp(1.25rem, 1.8vw, 1.5rem);
-  --text-2xl: clamp(1.75rem, 3vw, 2.5rem);
+  --text-xl: clamp(1.25rem, 1.8vw, 1.85rem);
+  --text-2xl: clamp(1.75rem, 3vw, 2.75rem);
   --text-hero: clamp(1.5rem, 3.2vw, 2.75rem);
 
   /* Spacing & layout */
@@ -48,15 +48,20 @@
   --gutter: clamp(1.25rem, 4vw, 3.5rem);
   --section-pad-y: clamp(4.5rem, 10vh, 7.5rem);
   --header-height: 4.5rem;
-  --ruler-rail: 60px;
 
   /* Layers */
   --z-canvas: 0;
   --z-content: 1;
-  --z-ruler: 30;
   --z-header: 40;
   --z-modal: 80;
   --z-skip: 100;
+}
+
+@media (min-width: 768px) {
+  :root {
+    --container-max: none;
+    --gutter: clamp(24px, 4vw, 80px);
+  }
 }
 
 @media (max-width: 767px) {

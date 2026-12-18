@@ -1,12 +1,10 @@
 import gsap from 'gsap';
-import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
 import { TESTIMONIALS, type TestimonialItem } from '../testimonials';
 import { prefersReducedMotion } from '../utils/reducedMotion';
-
-gsap.registerPlugin(ScrollTrigger);
+import { createReveal, type RevealHandle } from '../utils/reveal';
 
 const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 
@@ -24,7 +22,7 @@ let builtReducedMode: boolean | null = null;
 let isCoverflowActive = false;
 let isNearViewport = false;
 let isTabHidden = false;
-let isMobileViewport = false;
+let isFlowEnabled = false;
 let isHovered = false;
 let isTouching = false;
 let isFocused = false;
@@ -44,13 +42,10 @@ let pitch = 296;
 let ringWidth = 0;
 let viewportWidth = 1280;
 let lastCenterIdx = -1;
-let buildProgress = 0;
-let exitProgress = 0;
 
 let tickerFn: ((_time: number, deltaMs: number) => void) | null = null;
 let nearObserver: IntersectionObserver | null = null;
-let buildTrigger: ScrollTrigger | null = null;
-let exitTrigger: ScrollTrigger | null = null;
+let revealHandle: RevealHandle | null = null;
 let handleVisibilityChange: (() => void) | null = null;
 let handlePointerEnter: ((event: PointerEvent) => void) | null = null;
 let handlePointerLeave: ((event: PointerEvent) => void) | null = null;
@@ -63,15 +58,6 @@ let handleFocusOut: (() => void) | null = null;
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
-}
-
-function easeOutCubic(t: number): number {
-  const inv = 1 - t;
-  return 1 - inv * inv * inv;
 }
 
 function createTestimonialCard(item: TestimonialItem, isDuplicate: boolean): HTMLElement {
@@ -138,7 +124,6 @@ function measureGeometry(): void {
 
   const cfg = CONFIG.testimonials;
   viewportWidth = viewportEl.clientWidth || window.innerWidth;
-  isMobileViewport = window.innerWidth < CONFIG.breakpoints.mobile;
 
   let maxCardHeight = 188;
   let measuredWidth: number = cfg.cardWidthPx;
@@ -170,69 +155,12 @@ function measureGeometry(): void {
   wrapOffsetX();
 }
 
-function getExitAlpha(): number {
-  const ex = clamp(exitProgress, 0, 1);
-  return 1 - ex * ex * (3 - 2 * ex);
-}
-
-function applyBuildInHeaderAndPaintState(): void {
-  if (!headerEl || !viewportEl || !isCoverflowActive) return;
-
-  const cfg = CONFIG.testimonials;
-  const p = clamp(buildProgress, 0, 1);
-  const exitAlpha = getExitAlpha();
-  const exitDriftY = -easeOutCubic(clamp(exitProgress, 0, 1)) * cfg.exitDriftYPx;
-
-  if (p <= 0.001 || exitAlpha <= 0.005) {
-    // Strictly not painted before build-in starts or once faded out into Contact.
-    headerEl.style.visibility = 'hidden';
-    headerEl.style.opacity = '0';
-    headerEl.style.transform =
-      p <= 0.001
-        ? `translate3d(0px, ${cfg.headingSlideYPx}px, 0px)`
-        : `translate3d(0px, ${exitDriftY.toFixed(2)}px, 0px)`;
-    viewportEl.style.visibility = 'hidden';
-    viewportEl.style.opacity = '0';
-    viewportEl.style.pointerEvents = 'none';
-    return;
-  }
-
-  const headingP = easeOutCubic(clamp(p / 0.65, 0, 1));
-  const headingY = (1 - headingP) * cfg.headingSlideYPx + exitDriftY;
-  const headingOp = headingP * exitAlpha;
-
-  headerEl.style.visibility = 'visible';
-  headerEl.style.opacity = headingOp.toFixed(3);
-  headerEl.style.transform =
-    headingP >= 0.998 && Math.abs(exitDriftY) < 0.05
-      ? 'none'
-      : `translate3d(0px, ${headingY.toFixed(2)}px, 0px)`;
-
-  viewportEl.style.visibility = 'visible';
-  viewportEl.style.opacity = exitAlpha.toFixed(3);
-  viewportEl.style.transform =
-    Math.abs(exitDriftY) < 0.05 ? 'none' : `translate3d(0px, ${exitDriftY.toFixed(2)}px, 0px)`;
-  viewportEl.style.pointerEvents = p >= 0.35 && exitAlpha >= 0.35 ? 'auto' : 'none';
-}
-
 function renderCards(): void {
   if (!isCoverflowActive || cards.length === 0 || ringWidth <= 0) return;
 
   const cfg = CONFIG.testimonials;
-  const p = clamp(buildProgress, 0, 1);
   const halfSpan = Math.max(viewportWidth * 0.5, pitch * 1.45);
   const cullLimit = viewportWidth * 0.5 + pitch * 1.2;
-
-  if (p <= 0.001) {
-    for (let i = 0; i < cards.length; i++) {
-      const card = cards[i];
-      if (!card) continue;
-      card.el.style.visibility = 'hidden';
-      card.el.style.opacity = '0';
-      card.el.style.filter = 'none';
-    }
-    return;
-  }
 
   let closestIdx = -1;
   let closestAbsX = Infinity;
@@ -246,44 +174,23 @@ function renderCards(): void {
     if (Math.abs(baseX) > cullLimit) {
       card.el.style.visibility = 'hidden';
       card.el.style.opacity = '0';
-      card.el.style.filter = 'none';
-      continue;
-    }
-
-    // Center-out staggered scrubbed rise: center cards rise first, outer cards trail smoothly.
-    const distNorm = clamp(Math.abs(baseX) / halfSpan, 0, 1);
-    const delay = distNorm * cfg.buildCenterOutStagger;
-    const localRaw = clamp((p - delay) / Math.max(0.15, 1 - delay), 0, 1);
-    const localP = easeOutCubic(localRaw);
-
-    if (localP <= 0.002) {
-      card.el.style.visibility = 'hidden';
-      card.el.style.opacity = '0';
-      card.el.style.filter = 'none';
       continue;
     }
 
     const n = clamp(baseX / halfSpan, -1, 1);
     const absN = Math.abs(n);
     const rotateY = -n * cfg.maxRotateYDeg;
-    const baseScale = 1 - absN * cfg.scaleFalloff;
-    const buildScale = lerp(cfg.buildStartScale, 1, localP);
-    const finalScale = baseScale * buildScale;
-    const riseY = (1 - localP) * cfg.stripRisePx;
-    const opacity = (1 - absN * cfg.opacityFalloff) * localP;
+    const finalScale = 1 - absN * cfg.scaleFalloff;
+    const opacity = 1 - absN * cfg.opacityFalloff;
     const zIndex = Math.round((1 - absN) * 40) + 10;
 
-    // Desktop blur 6px -> 0 (strictly NO blur on mobile < 768px)
-    const blurPx = isMobileViewport ? 0 : (1 - localP) * cfg.buildStartBlurPx;
-
     card.el.style.visibility = 'visible';
-    card.el.style.transform = `translate3d(calc(-50% + ${baseX.toFixed(1)}px), calc(-50% + ${riseY.toFixed(1)}px), 0) rotateY(${rotateY.toFixed(2)}deg) scale(${finalScale.toFixed(4)})`;
+    card.el.style.transform = `translate3d(calc(-50% + ${baseX.toFixed(1)}px), -50%, 0) rotateY(${rotateY.toFixed(2)}deg) scale(${finalScale.toFixed(4)})`;
     card.el.style.opacity = opacity.toFixed(3);
     card.el.style.zIndex = String(zIndex);
-    card.el.style.filter = blurPx > 0.08 ? `blur(${blurPx.toFixed(2)}px)` : 'none';
 
     const absX = Math.abs(baseX);
-    if (localP > 0.35 && absX < closestAbsX) {
+    if (absX < closestAbsX) {
       closestAbsX = absX;
       closestIdx = i;
     }
@@ -303,14 +210,12 @@ function renderCards(): void {
 
 function tickCoverflow(deltaMs: number): void {
   if (!isCoverflowActive || !isNearViewport || isTabHidden || ringWidth <= 0) return;
-  if (buildProgress <= 0.001 || getExitAlpha() <= 0.005) return;
 
   const cfg = CONFIG.testimonials;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
 
-  // Marquee starts flowing once build-in progress passes 0.6; eases smoothly to pause on hover/touch/focus/drag.
-  const canFlow = buildProgress >= cfg.flowStartProgress;
-  const shouldPause = isHovered || isTouching || isFocused || isDragging || !canFlow;
+  // Marquee flows after reveal completes; eases smoothly to pause on hover/touch/focus/drag.
+  const shouldPause = isHovered || isTouching || isFocused || isDragging || !isFlowEnabled;
   const targetFlow = shouldPause ? 0 : 1;
   const flowEase = 1 - Math.exp(-cfg.hoverEaseRate * dtSec);
   flowMultiplier += (targetFlow - flowMultiplier) * flowEase;
@@ -352,10 +257,8 @@ function stopTicker(): void {
 function teardownObserversAndTrigger(): void {
   nearObserver?.disconnect();
   nearObserver = null;
-  buildTrigger?.kill();
-  buildTrigger = null;
-  exitTrigger?.kill();
-  exitTrigger = null;
+  revealHandle?.destroy();
+  revealHandle = null;
 }
 
 function unbindInteractions(): void {
@@ -403,8 +306,7 @@ function buildContent(): void {
   inertiaVelocity = 0;
   flowMultiplier = 0;
   offsetX = 0;
-  buildProgress = 0;
-  exitProgress = 0;
+  isFlowEnabled = false;
 
   // Render nothing and exclude from layout/scroll calculations when there are no testimonials.
   if (TESTIMONIALS.length === 0) {
@@ -432,7 +334,6 @@ function buildContent(): void {
   const reduced = prefersReducedMotion();
   builtReducedMode = reduced;
   isCoverflowActive = !reduced;
-  isMobileViewport = window.innerWidth < CONFIG.breakpoints.mobile;
 
   sectionEl.classList.toggle('testimonials--coverflow', !reduced);
   sectionEl.classList.toggle('testimonials--reduced', reduced);
@@ -462,6 +363,10 @@ function buildContent(): void {
     }
     viewportEl.appendChild(stageEl);
     sectionEl.replaceChildren(headerEl, viewportEl);
+    revealHandle = createReveal({
+      trigger: sectionEl,
+      targets: [headerEl, viewportEl],
+    });
     return;
   }
 
@@ -484,56 +389,24 @@ function buildContent(): void {
   sectionEl.replaceChildren(headerEl, viewportEl);
 
   measureGeometry();
+  renderCards();
 
-  // Scrubbed reversible ScrollTrigger build-in: hidden/unpainted before start (top 95% -> top 50%).
-  const applyProgress = (p: number): void => {
-    buildProgress = clamp(p, 0, 1);
-    if (sectionEl) {
-      sectionEl.dataset.buildProgress = buildProgress.toFixed(3);
-    }
-    applyBuildInHeaderAndPaintState();
-    renderCards();
-  };
-
-  const applyExitProgress = (p: number): void => {
-    exitProgress = clamp(p, 0, 1);
-    if (sectionEl) {
-      sectionEl.dataset.exitProgress = exitProgress.toFixed(3);
-    }
-    applyBuildInHeaderAndPaintState();
-  };
-
-  buildTrigger = ScrollTrigger.create({
+  // Unified time-based reveal; marquee flow starts in onComplete.
+  revealHandle = createReveal({
     trigger: sectionEl,
-    start: cfg.buildStart,
-    end: cfg.buildEnd,
-    scrub: cfg.buildScrub,
-    refreshPriority: -2,
-    onUpdate: (self) => {
-      applyProgress(self.progress);
+    targets: [headerEl, viewportEl],
+    onComplete: () => {
+      isFlowEnabled = true;
     },
-    onRefresh: (self) => {
-      applyProgress(self.progress);
+    onReverseStart: () => {
+      isFlowEnabled = false;
+    },
+    onReverseComplete: () => {
+      isFlowEnabled = false;
+      flowMultiplier = 0;
+      inertiaVelocity = 0;
     },
   });
-
-  // Scrubbed reversible fade-out as the user scrolls down into Contact (#outro).
-  exitTrigger = ScrollTrigger.create({
-    trigger: sectionEl,
-    start: cfg.exitStart,
-    end: cfg.exitEnd,
-    scrub: cfg.exitScrub,
-    refreshPriority: -3,
-    onUpdate: (self) => {
-      applyExitProgress(self.progress);
-    },
-    onRefresh: (self) => {
-      applyExitProgress(self.progress);
-    },
-  });
-
-  applyProgress(buildTrigger.progress);
-  applyExitProgress(exitTrigger.progress);
 
   // Re-measure card height once self-hosted webfonts finish loading.
   void document.fonts?.ready.then(() => {
@@ -555,7 +428,7 @@ function buildContent(): void {
   };
   handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0 && event.pointerType === 'mouse') return;
-    if (buildProgress < 0.35) return;
+    if (!(revealHandle?.isRevealed() ?? true)) return;
     pointerDown = true;
     isDragging = false;
     suppressNextClick = false;
@@ -680,7 +553,6 @@ export function syncViewportMode(): void {
   }
   if (isCoverflowActive) {
     measureGeometry();
-    applyBuildInHeaderAndPaintState();
     renderCards();
   }
 }
@@ -710,8 +582,6 @@ export function destroy(): void {
 
   if (sectionEl) {
     sectionEl.classList.remove('testimonials--coverflow', 'testimonials--reduced');
-    delete sectionEl.dataset.buildProgress;
-    delete sectionEl.dataset.exitProgress;
     sectionEl.replaceChildren();
   }
 
@@ -722,7 +592,6 @@ export function destroy(): void {
   cards = [];
   builtReducedMode = null;
   isCoverflowActive = false;
+  isFlowEnabled = false;
   lastCenterIdx = -1;
-  buildProgress = 0;
-  exitProgress = 0;
 }

@@ -91,8 +91,9 @@ let isPaused = false;
 let reducedMotion = false;
 let finePointer = false;
 
-// Driven externally via update(progress)
+// Driven externally via update(progress) and setFaceOpacity(opacity)
 let faceProgress = 0;
+let faceOpacity = 1;
 
 // Desktop pointer state
 let pointerX = -9999;
@@ -128,6 +129,7 @@ let faceGlow = new Float32Array(0);
 
 // Active spoken-word bursts flying from mouth to hero text
 const activeWordBursts: ActiveWordBurst[] = [];
+let faceClipTopY = 0;
 
 // Active pure-grayscale scatter bursts emitted from card edges leaving the deck box
 const activeScatterBursts: ActiveScatterBurst[] = [];
@@ -301,12 +303,12 @@ function updateBackgroundAndDraw(timeSec: number, dtSec: number): void {
 }
 
 function updateFaceAndDraw(timeSec: number, dtSec: number): void {
-  if (!ctx || faceCount === 0 || faceProgress <= 0.0005) return;
+  if (!ctx || faceCount === 0 || faceProgress <= 0.0005 || faceOpacity <= 0.001) return;
 
   const p = CONFIG.pixels;
   const maxDelay = p.maxPerParticleDelay;
   const invSpan = 1 / Math.max(0.01, 1 - maxDelay);
-  const baseFaceAlpha = isMobileViewport ? p.faceMobileOpacity : 1;
+  const baseFaceAlpha = (isMobileViewport ? p.faceMobileOpacity : 1) * faceOpacity;
   // Gentle ramp prevents harsh sudden pixel bursts at low scroll progress; ambient sway keeps mid-flight pixels alive.
   const globalEmergence = faceProgress >= 0.9995 ? 1 : Math.min(1, faceProgress * 1.65);
   const driftMaxPx = reducedMotion ? 0 : isMobileViewport ? 5 : 9;
@@ -521,9 +523,19 @@ function renderFrame(timeSec: number, deltaMs: number): void {
 
   ctx.clearRect(0, 0, viewportW, viewportH);
   updateBackgroundAndDraw(timeSec, dtSec);
-  updateFaceAndDraw(timeSec, dtSec);
+  if (faceClipTopY > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, faceClipTopY, viewportW, Math.max(0, viewportH - faceClipTopY));
+    ctx.clip();
+    updateFaceAndDraw(timeSec, dtSec);
+    updateWordBurstsAndDraw(dtSec);
+    ctx.restore();
+  } else {
+    updateFaceAndDraw(timeSec, dtSec);
+    updateWordBurstsAndDraw(dtSec);
+  }
   updateEdgeScatterAndDraw(dtSec);
-  updateWordBurstsAndDraw(dtSec);
   ctx.globalAlpha = 1;
 }
 
@@ -856,6 +868,20 @@ export function init(): void {
 
 export function update(progress: number): void {
   faceProgress = progress < 0 ? 0 : progress > 1 ? 1 : progress;
+  if (canvas) {
+    canvas.dataset.faceProgress = faceProgress.toFixed(4);
+  }
+}
+
+export function setFaceOpacity(opacity: number): void {
+  faceOpacity = opacity < 0 ? 0 : opacity > 1 ? 1 : opacity;
+  if (canvas) {
+    canvas.dataset.faceOpacity = faceOpacity.toFixed(4);
+  }
+}
+
+export function setFaceClipTop(topY: number): void {
+  faceClipTopY = topY > 0 ? topY : 0;
 }
 
 export function destroy(): void {
@@ -885,5 +911,7 @@ export function destroy(): void {
   faceCount = 0;
   bgCount = 0;
   faceProgress = 0;
+  faceOpacity = 1;
+  faceClipTopY = 0;
   pointerActive = false;
 }

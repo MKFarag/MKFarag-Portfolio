@@ -4,6 +4,7 @@ import { CONFIG } from '../config';
 import { prefersReducedMotion } from './reducedMotion';
 
 export type SpeechMode = 'initial' | 'replay';
+export type SpeechState = 'idle' | 'speaking' | 'done';
 
 export interface SpokenWordBurst {
   readonly originX: number;
@@ -39,8 +40,10 @@ export interface WordSpeechController {
   setOrigin: (x: number, y: number) => void;
   setHandlers: (onSpeak: (burst: SpokenWordBurst) => void, onClear: () => void) => void;
   start: (mode: SpeechMode, startDelaySec?: number) => void;
+  cancel: (fadeDurationSec?: number) => void;
   skipImmediately: () => void;
   resetUnspoken: () => void;
+  getState: () => SpeechState;
   isActive: () => boolean;
   isCompleted: () => boolean;
   destroy: () => void;
@@ -221,13 +224,18 @@ export function createWordSpeechController(
 
   let originX = 0;
   let originY = 0;
-  let active = false;
-  let completed = reduced;
+  let state: SpeechState = reduced ? 'done' : 'idle';
   let completedCount = reduced ? entries.length : 0;
   let generation = 0;
   let launchCalls: gsap.core.Tween[] = [];
+  let fadeTween: gsap.core.Tween | null = null;
   let speakHandler: ((burst: SpokenWordBurst) => void) | null = null;
   let clearHandler: (() => void) | null = null;
+
+  const killFadeTween = (): void => {
+    fadeTween?.kill();
+    fadeTween = null;
+  };
 
   const cancelLaunches = (): void => {
     for (const call of launchCalls) {
@@ -237,9 +245,9 @@ export function createWordSpeechController(
   };
 
   const revealAll = (notify: boolean): void => {
+    killFadeTween();
     cancelLaunches();
-    active = false;
-    completed = true;
+    state = 'done';
     completedCount = entries.length;
     clearHandler?.();
 
@@ -252,7 +260,7 @@ export function createWordSpeechController(
   };
 
   const launchWord = (entry: WordEntry, cadence: SpeechCadence, gen: number): void => {
-    if (gen !== generation || !active) return;
+    if (gen !== generation || state !== 'speaking') return;
 
     if (!speakHandler) {
       revealAll(true);
@@ -273,7 +281,7 @@ export function createWordSpeechController(
       staggerSec: cadence.pixelStaggerSec,
       handoffStart: sp.handoffStart,
       onProgress: (overall: number) => {
-        if (gen !== generation) return;
+        if (gen !== generation || state !== 'speaking') return;
         if (overall <= sp.handoffStart) {
           entry.el.style.opacity = '0';
         } else {
@@ -282,12 +290,11 @@ export function createWordSpeechController(
         }
       },
       onComplete: () => {
-        if (gen !== generation) return;
+        if (gen !== generation || state !== 'speaking') return;
         entry.el.style.opacity = '1';
         completedCount += 1;
         if (completedCount >= entries.length) {
-          active = false;
-          completed = true;
+          state = 'done';
           options.onAllWordsSettled?.();
         }
       },
@@ -308,6 +315,7 @@ export function createWordSpeechController(
     start(mode: SpeechMode, startDelaySec = 0): void {
       generation += 1;
       const gen = generation;
+      killFadeTween();
       cancelLaunches();
       clearHandler?.();
 
@@ -316,8 +324,7 @@ export function createWordSpeechController(
         return;
       }
 
-      active = true;
-      completed = false;
+      state = 'speaking';
       completedCount = 0;
 
       for (const entry of entries) {
@@ -325,7 +332,7 @@ export function createWordSpeechController(
       }
 
       const schedule = (): void => {
-        if (gen !== generation || !active) return;
+        if (gen !== generation || state !== 'speaking') return;
         const cadence = getCadence(mode);
         let offsetSec = startDelaySec;
 
@@ -363,8 +370,45 @@ export function createWordSpeechController(
       }
     },
 
+    cancel(fadeDurationSec = CONFIG.reveal.reverseDuration): void {
+      generation += 1;
+      state = 'idle';
+      completedCount = 0;
+      cancelLaunches();
+      killFadeTween();
+      clearHandler?.();
+
+      if (prefersReducedMotion()) {
+        for (const entry of entries) {
+          entry.el.style.opacity = '0';
+        }
+        return;
+      }
+
+      const visibleEls: HTMLSpanElement[] = [];
+      for (const entry of entries) {
+        if (Number.parseFloat(entry.el.style.opacity || '0') > 0.001) {
+          visibleEls.push(entry.el);
+        } else {
+          entry.el.style.opacity = '0';
+        }
+      }
+
+      if (visibleEls.length > 0) {
+        fadeTween = gsap.to(visibleEls, {
+          opacity: 0,
+          duration: fadeDurationSec,
+          ease: 'power2.out',
+          overwrite: 'auto',
+          onComplete: () => {
+            fadeTween = null;
+          },
+        });
+      }
+    },
+
     skipImmediately(): void {
-      if (!completed) {
+      if (state !== 'done') {
         generation += 1;
         revealAll(true);
       }
@@ -372,30 +416,35 @@ export function createWordSpeechController(
 
     resetUnspoken(): void {
       generation += 1;
+      killFadeTween();
       cancelLaunches();
       clearHandler?.();
-      active = false;
-      completed = false;
+      state = 'idle';
       completedCount = 0;
       for (const entry of entries) {
         entry.el.style.opacity = '0';
       }
     },
 
+    getState(): SpeechState {
+      return state;
+    },
+
     isActive(): boolean {
-      return active;
+      return state === 'speaking';
     },
 
     isCompleted(): boolean {
-      return completed;
+      return state === 'done';
     },
 
     destroy(): void {
       generation += 1;
+      killFadeTween();
       cancelLaunches();
       clearHandler?.();
-      active = false;
-      completed = false;
+      state = 'idle';
+      completedCount = 0;
       speakHandler = null;
       clearHandler = null;
     },
