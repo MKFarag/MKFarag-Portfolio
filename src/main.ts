@@ -10,12 +10,17 @@ import { CONFIG } from './config';
 import { CONTENT } from './content';
 import * as imageSampler from './engine/imageSampler';
 import * as pixelEngine from './engine/pixelEngine';
+import type { DebugOverlayHandle } from './scenes/debugOverlay';
+import { evaluateSceneFlag, SCENE_MEDIA_QUERY } from './scenes/sceneFlag';
+import type { SceneManager } from './scenes/sceneManager';
+import type { SceneDefinition } from './scenes/sceneTypes';
 import * as cardDeck from './sections/cardDeck';
 import * as contactModal from './sections/contactModal';
 import * as hero from './sections/hero';
 import * as outro from './sections/outro';
 import * as skillSphere from './sections/skillSphere';
 import * as testimonials from './sections/testimonials';
+import { TESTIMONIALS } from './testimonials';
 import { onReducedMotionChange, prefersReducedMotion } from './utils/reducedMotion';
 import { onDebouncedResize } from './utils/resize';
 
@@ -33,7 +38,15 @@ let removeFaceOffsetScrollListener: (() => void) | null = null;
 let cachedOutroEl: HTMLElement | null = null;
 let lastPortraitMouth: { x: number; y: number } | null = null;
 
-// Shared portrait state coordinated by main.ts (modules never import each other).
+// Scene mode isolated runtime handles (null when flag is off or inactive).
+let sceneMatchMedia: gsap.MatchMedia | null = null;
+let sceneManager: SceneManager | null = null;
+let debugOverlay: DebugOverlayHandle | null = null;
+let isLegacyModeActive = false;
+let portraitLoaded = false;
+let hasStartedLegacyIntro = false;
+
+// Shared portrait state coordinated by main.ts in legacy mode (modules never import each other).
 const introState = { value: 0 };
 const heroDissolveState = { value: 0 };
 const outroReassembleState = { value: 0 };
@@ -43,17 +56,27 @@ let isContactModalOpen = false;
 let isTestimonialSpotlightOpen = false;
 let isDestroyed = false;
 
+function isAnyModalOpen(): boolean {
+  return isContactModalOpen || isTestimonialSpotlightOpen;
+}
+
 function syncModalScrollLock(): void {
-  const anyModalOpen = isContactModalOpen || isTestimonialSpotlightOpen;
+  const anyModalOpen = isAnyModalOpen();
   document.documentElement.classList.toggle('is-modal-open', anyModalOpen);
+  sceneManager?.setModalOpen(anyModalOpen);
   if (anyModalOpen) {
     lenis?.stop();
-  } else {
+  } else if (isLegacyModeActive) {
     lenis?.start();
   }
 }
 
 function syncFaceOffset(): void {
+  if (sceneManager !== null) {
+    pixelEngine.setFaceOffsetY(0);
+    return;
+  }
+
   if (prefersReducedMotion()) {
     pixelEngine.setFaceOffsetY(0);
     return;
@@ -77,9 +100,11 @@ function syncFaceOffset(): void {
 }
 
 function syncFaceProgress(): void {
+  if (sceneManager !== null) return;
+
   if (prefersReducedMotion()) {
     pixelEngine.setFaceOffsetY(0);
-    pixelEngine.update(1);
+    pixelEngine.setProgress(1);
     hero.setFaceProgress(1);
     outro.setFaceProgress(1);
     return;
@@ -88,7 +113,7 @@ function syncFaceProgress(): void {
   const heroFace = introState.value * (1 - heroDissolveProgress);
   const progress = heroFace >= outroReassembleProgress ? heroFace : outroReassembleProgress;
   syncFaceOffset();
-  pixelEngine.update(progress);
+  pixelEngine.setProgress(progress);
   hero.setFaceProgress(heroFace);
   outro.setFaceProgress(outroReassembleProgress);
 }
@@ -125,6 +150,7 @@ function renderChrome(): void {
     nav.setAttribute('aria-label', CONTENT.nav.ariaLabel);
 
     for (const item of CONTENT.nav.links) {
+      if (item.href === '#testimonials' && TESTIMONIALS.length === 0) continue;
       const link = document.createElement('a');
       link.className = 'site-nav__link';
       link.href = item.href;
@@ -138,7 +164,7 @@ function renderChrome(): void {
 }
 
 function startSmoothScroll(): void {
-  if (lenis !== null || prefersReducedMotion()) return;
+  if (lenis !== null || prefersReducedMotion() || sceneManager !== null) return;
 
   lenis = new Lenis({
     duration: CONFIG.scroll.lenisDuration,
@@ -172,18 +198,24 @@ function stopSmoothScroll(): void {
   }
 }
 
-function setupScrollTriggers(): void {
+function killLegacyScrollTriggers(): void {
   heroTrigger?.animation?.kill();
   outroTrigger?.animation?.kill();
   heroTrigger?.kill();
   outroTrigger?.kill();
   heroTrigger = null;
   outroTrigger = null;
+  document.documentElement.classList.remove('is-hero-pinned');
+}
+
+function setupScrollTriggers(): void {
+  killLegacyScrollTriggers();
+
+  if (sceneManager !== null) return;
 
   cardDeck.syncViewportMode();
 
   if (prefersReducedMotion()) {
-    document.documentElement.classList.remove('is-hero-pinned');
     heroDissolveState.value = 0;
     outroReassembleState.value = 1;
     heroDissolveProgress = 0;
@@ -253,6 +285,8 @@ function playIntroAssembly(): void {
   introTween?.kill();
   introTween = null;
 
+  if (sceneManager !== null) return;
+
   if (prefersReducedMotion() || window.scrollY > window.innerHeight * 0.4) {
     introState.value = 1;
     syncFaceProgress();
@@ -315,7 +349,11 @@ function scrollToAnchor(destination: HTMLElement): void {
 }
 
 function bindAnchorNavigation(): void {
+  if (removeAnchorListener !== null) return;
+
   const handleClick = (event: MouseEvent): void => {
+    if (sceneManager !== null) return;
+
     const target = event.target as HTMLElement | null;
     const anchor = target?.closest<HTMLAnchorElement>('a[href^="#"]');
     if (!anchor) return;
@@ -336,8 +374,105 @@ function bindAnchorNavigation(): void {
   };
 }
 
+function unbindAnchorNavigation(): void {
+  removeAnchorListener?.();
+  removeAnchorListener = null;
+}
+
+function mountLegacyMode(isRuntimeSwitch = false): () => void {
+  isLegacyModeActive = true;
+  pixelEngine.setSceneMode(false);
+  startSmoothScroll();
+  bindAnchorNavigation();
+
+  const handleFaceOffsetScroll = (): void => {
+    syncFaceOffset();
+  };
+  window.addEventListener('scroll', handleFaceOffsetScroll, { passive: true });
+  removeFaceOffsetScrollListener = () => {
+    window.removeEventListener('scroll', handleFaceOffsetScroll);
+  };
+
+  setupScrollTriggers();
+  ScrollTrigger.sort();
+  ScrollTrigger.refresh();
+
+  if (isRuntimeSwitch) {
+    introState.value = 1;
+    syncFaceProgress();
+    if (prefersReducedMotion()) {
+      hero.completeSpeechImmediately();
+      outro.completeSpeechImmediately();
+    }
+  } else if (portraitLoaded && !hasStartedLegacyIntro && !isDestroyed) {
+    hasStartedLegacyIntro = true;
+    playIntroAssembly();
+    hero.startSpeech();
+  }
+
+  return () => {
+    isLegacyModeActive = false;
+    introTween?.kill();
+    introTween = null;
+    killLegacyScrollTriggers();
+    unbindAnchorNavigation();
+    removeFaceOffsetScrollListener?.();
+    removeFaceOffsetScrollListener = null;
+    stopSmoothScroll();
+  };
+}
+
+function collectScenes(): SceneDefinition[] {
+  const ordered: SceneDefinition[] = [];
+  const heroDef = hero.getSceneDefinition();
+  const projectsDef = cardDeck.getSceneDefinition();
+  const skillsDef = skillSphere.getSceneDefinition();
+  const peopleDef = testimonials.getSceneDefinition();
+  const outroDef = outro.getSceneDefinition();
+
+  if (heroDef) ordered.push(heroDef);
+  if (projectsDef) ordered.push(projectsDef);
+  if (skillsDef) ordered.push(skillsDef);
+  if (peopleDef) ordered.push(peopleDef);
+  if (outroDef) ordered.push(outroDef);
+  return ordered;
+}
+
+function mountSceneMode(
+  createManager: (opts: {
+    scenes: readonly SceneDefinition[];
+    isModalOpen: () => boolean;
+  }) => SceneManager,
+): () => void {
+  isLegacyModeActive = false;
+  introTween?.kill();
+  introTween = null;
+  killLegacyScrollTriggers();
+  unbindAnchorNavigation();
+  removeFaceOffsetScrollListener?.();
+  removeFaceOffsetScrollListener = null;
+  stopSmoothScroll();
+
+  pixelEngine.setSceneMode(true);
+  pixelEngine.setFaceOffsetY(0);
+
+  const scenes = collectScenes();
+  sceneManager = createManager({
+    scenes,
+    isModalOpen: isAnyModalOpen,
+  });
+
+  return () => {
+    sceneManager?.destroy();
+    sceneManager = null;
+    pixelEngine.setSceneMode(false);
+  };
+}
+
 function init(): void {
   isDestroyed = false;
+  // Keep GSAP ticker locked to wall-clock time in both legacy and scene modes (accurate timed transitions).
+  gsap.ticker.lagSmoothing(CONFIG.scroll.tickerLagSmoothing);
   renderChrome();
 
   imageSampler.init();
@@ -393,21 +528,57 @@ function init(): void {
     pixelEngine.spawnSphereSpark(point.x, point.y);
   });
 
-  startSmoothScroll();
-  bindAnchorNavigation();
-  const handleFaceOffsetScroll = (): void => {
-    syncFaceOffset();
-  };
-  window.addEventListener('scroll', handleFaceOffsetScroll, { passive: true });
-  removeFaceOffsetScrollListener = () => {
-    window.removeEventListener('scroll', handleFaceOffsetScroll);
-  };
-  setupScrollTriggers();
-  ScrollTrigger.sort();
-  ScrollTrigger.refresh();
+  const initialFlag = evaluateSceneFlag();
+  let hasMountedOnce = false;
+  let sceneModeBooting = initialFlag.active;
+
+  if (initialFlag.flagEnabled) {
+    // Apply root class immediately if eligible on load so there is zero FOUC while the lazy sceneManager chunk loads.
+    if (initialFlag.active) {
+      document.documentElement.classList.add('scenes');
+    }
+
+    void import('./scenes/sceneManager').then((mod) => {
+      sceneModeBooting = false;
+      if (isDestroyed) return;
+
+      // Use gsap.matchMedia so crossing breakpoints or toggling reduced motion tears down one mode and builds the other cleanly.
+      sceneMatchMedia = gsap.matchMedia();
+      sceneMatchMedia.add(
+        {
+          isSceneEligible: SCENE_MEDIA_QUERY,
+          always: '(min-width: 0px)',
+        },
+        (context) => {
+          const runtimeSwitch = hasMountedOnce;
+          hasMountedOnce = true;
+          if (context.conditions?.isSceneEligible) {
+            return mountSceneMode(mod.createSceneManager);
+          }
+          document.documentElement.classList.remove('scenes');
+          return mountLegacyMode(runtimeSwitch);
+        },
+      );
+    });
+  } else {
+    mountLegacyMode(false);
+  }
+
+  if (initialFlag.debugEnabled) {
+    void import('./scenes/debugOverlay').then((mod) => {
+      if (isDestroyed) return;
+      debugOverlay = mod.mountDebugOverlay({
+        getFlag: evaluateSceneFlag,
+        getSnapshot: () => sceneManager?.getSnapshot() ?? null,
+      });
+    });
+  }
 
   void sampleAndApplyPortrait(window.innerWidth, window.innerHeight).then((loaded) => {
-    if (loaded && !isDestroyed) {
+    if (!loaded || isDestroyed) return;
+    portraitLoaded = true;
+    if (isLegacyModeActive && !hasStartedLegacyIntro && sceneManager === null && !sceneModeBooting) {
+      hasStartedLegacyIntro = true;
       playIntroAssembly();
       hero.startSpeech();
     }
@@ -415,11 +586,12 @@ function init(): void {
 
   stopResizeListener = onDebouncedResize((width, height) => {
     pixelEngine.resize(width, height);
+    sceneManager?.handleResize();
     cardDeck.syncViewportMode();
     skillSphere.syncViewportMode();
     testimonials.syncViewportMode();
     void sampleAndApplyPortrait(width, height).then(() => {
-      if (!isDestroyed) {
+      if (!isDestroyed && sceneManager === null) {
         syncFaceProgress();
         ScrollTrigger.refresh();
       }
@@ -432,9 +604,11 @@ function init(): void {
     outro.setReducedMotion(reduced);
     skillSphere.syncViewportMode();
     testimonials.syncViewportMode();
+    if (sceneManager !== null) return;
+
     if (reduced) {
       stopSmoothScroll();
-    } else {
+    } else if (isLegacyModeActive) {
       startSmoothScroll();
     }
     setupScrollTriggers();
@@ -445,21 +619,22 @@ function init(): void {
 
 function destroy(): void {
   isDestroyed = true;
-  document.documentElement.classList.remove('is-hero-pinned', 'is-modal-open');
+  document.documentElement.classList.remove('is-hero-pinned', 'is-modal-open', 'scenes');
+
+  debugOverlay?.destroy();
+  debugOverlay = null;
+
+  sceneMatchMedia?.revert();
+  sceneMatchMedia = null;
+
+  sceneManager?.destroy();
+  sceneManager = null;
 
   introTween?.kill();
   introTween = null;
 
-  heroTrigger?.animation?.kill();
-  heroTrigger?.kill();
-  heroTrigger = null;
-
-  outroTrigger?.animation?.kill();
-  outroTrigger?.kill();
-  outroTrigger = null;
-
-  removeAnchorListener?.();
-  removeAnchorListener = null;
+  killLegacyScrollTriggers();
+  unbindAnchorNavigation();
 
   removeFaceOffsetScrollListener?.();
   removeFaceOffsetScrollListener = null;
@@ -474,6 +649,10 @@ function destroy(): void {
 
   stopSmoothScroll();
   ScrollTrigger.killAll();
+
+  isLegacyModeActive = false;
+  portraitLoaded = false;
+  hasStartedLegacyIntro = false;
 
   contactModal.destroy();
   outro.destroy();

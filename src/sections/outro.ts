@@ -2,6 +2,8 @@ import gsap from 'gsap';
 
 import { CONFIG } from '../config';
 import { CONTENT, type OutroAction } from '../content';
+import * as pixelEngine from '../engine/pixelEngine';
+import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import { prefersReducedMotion } from '../utils/reducedMotion';
 import { createReveal, type RevealHandle } from '../utils/reveal';
 import {
@@ -12,9 +14,31 @@ import {
 } from '../utils/wordSpeech';
 
 let sectionEl: HTMLElement | null = null;
+let contentEl: HTMLElement | null = null;
 let ctaWrapEl: HTMLElement | null = null;
 let speech: WordSpeechController | null = null;
 let revealHandle: RevealHandle | null = null;
+
+// Scene-mode isolated state (unused when flag is off)
+let isSceneMode = false;
+let isSceneActive = false;
+let speechTriggeredThisSceneIn = false;
+let awaitingOriginForSceneSpeech = false;
+let hasSpeechOrigin = false;
+
+const SCENE_NAV_KEYS = new Set([
+  'ArrowDown',
+  'ArrowUp',
+  'PageDown',
+  'PageUp',
+  'Home',
+  'End',
+  'Tab',
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+]);
 
 let currentOutroProgress = 0;
 let currentFaceProgress = 0;
@@ -30,7 +54,6 @@ let openContactHandler: ((trigger: HTMLElement) => void) | null = null;
 let cachedOriginX = 0;
 let cachedOriginY = 0;
 
-let handleOutroPointerDown: ((event: PointerEvent) => void) | null = null;
 let handleSkipKeyDown: ((event: KeyboardEvent) => void) | null = null;
 let handleWindowScroll: (() => void) | null = null;
 
@@ -128,9 +151,13 @@ function showCta(instant: boolean): void {
 
   ctaWrapEl.style.pointerEvents = 'auto';
   if (instant || prefersReducedMotion()) {
-    ctaWrapEl.style.visibility = 'visible';
-    ctaWrapEl.style.opacity = '1';
-    ctaWrapEl.style.transform = '';
+    if (isSceneMode) {
+      gsap.set(ctaWrapEl, { clearProps: 'opacity,visibility,transform,pointerEvents' });
+    } else {
+      ctaWrapEl.style.visibility = 'visible';
+      ctaWrapEl.style.opacity = '1';
+      ctaWrapEl.style.transform = '';
+    }
     return;
   }
 
@@ -143,7 +170,7 @@ function showCta(instant: boolean): void {
       duration: 0.45,
       ease: 'power2.out',
       overwrite: 'auto',
-      clearProps: 'transform',
+      clearProps: isSceneMode ? 'opacity,visibility,transform,pointerEvents' : 'transform',
       onComplete: () => {
         ctaTween = null;
       },
@@ -217,11 +244,31 @@ export function onOpenContact(handler: (trigger: HTMLElement) => void): void {
 export function setSpeechOrigin(x: number, y: number): void {
   cachedOriginX = x;
   cachedOriginY = y;
+  hasSpeechOrigin = x > 0 || y > 0;
   speech?.setOrigin(x, y);
+  if (isSceneMode && awaitingOriginForSceneSpeech && hasSpeechOrigin) {
+    tryTriggerSceneSpeech();
+  }
+}
+
+function tryTriggerSceneSpeech(): void {
+  if (!isSceneMode || !speech || speechTriggeredThisSceneIn) return;
+  if (pixelEngine.getProgress() < CONFIG.scenes.outro.speechStartProgress) return;
+  if (!hasSpeechOrigin) {
+    awaitingOriginForSceneSpeech = true;
+    return;
+  }
+  awaitingOriginForSceneSpeech = false;
+  speechTriggeredThisSceneIn = true;
+  const mode: SpeechMode = hasSpokenOnce ? 'replay' : 'initial';
+  hasSpokenOnce = true;
+  hideCtaImmediately();
+  speech.start(mode, 0);
 }
 
 export function setFaceProgress(faceProgress: number): void {
   currentFaceProgress = clamp01(faceProgress);
+  if (isSceneMode) return;
   scheduleStillSpeechCheck();
 }
 
@@ -257,6 +304,7 @@ export function init(): void {
 
     const content = document.createElement('div');
     content.className = 'outro__content';
+    contentEl = content;
 
     const heading = document.createElement('h2');
     heading.id = 'outro-heading';
@@ -334,18 +382,9 @@ export function init(): void {
       yOffset: 0,
     });
 
-    // Click/tap anywhere in the outro (except links/buttons) or any key skips to final state (done).
-    handleOutroPointerDown = (event: PointerEvent): void => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('a, button')) return;
-      if (speech?.getState() === 'speaking') {
-        completeSpeechImmediately();
-      }
-    };
-    sectionEl.addEventListener('pointerdown', handleOutroPointerDown);
-
     handleSkipKeyDown = (event: KeyboardEvent): void => {
       if (document.documentElement.classList.contains('is-modal-open')) return;
+      if (isSceneMode && (!isSceneActive || SCENE_NAV_KEYS.has(event.key))) return;
       if (speech?.getState() === 'speaking') {
         if (event.key === ' ') {
           event.preventDefault();
@@ -356,6 +395,7 @@ export function init(): void {
     window.addEventListener('keydown', handleSkipKeyDown);
 
     handleWindowScroll = (): void => {
+      if (isSceneMode) return;
       lastScrollAtMs = performance.now();
       const liveP = getLiveScrollProgress();
 
@@ -410,6 +450,165 @@ export function update(progress: number): void {
   scheduleStillSpeechCheck();
 }
 
+function clearInlineMotion(el: HTMLElement | null): void {
+  if (!el) return;
+  gsap.set(el, { clearProps: 'opacity,visibility,transform' });
+}
+
+export function getSceneDefinition(): SceneDefinition | null {
+  if (!sectionEl) return null;
+  const el = sectionEl;
+
+  return {
+    id: 'outro',
+    hash: '#contact',
+    label: CONTENT.scenes.labels.outro,
+    el,
+    headingSelector: '#outro-heading',
+    hasPortrait: true,
+
+    mount(): void {
+      isSceneMode = true;
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelStillTimer();
+      revealHandle?.destroy();
+      revealHandle = null;
+      clearInlineMotion(contentEl);
+    },
+
+    unmount(): void {
+      isSceneMode = false;
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelStillTimer();
+      ctaTween?.kill();
+      ctaTween = null;
+      clearInlineMotion(contentEl);
+      if (ctaWrapEl) {
+        clearInlineMotion(ctaWrapEl);
+        ctaWrapEl.style.pointerEvents = '';
+      }
+      if (sectionEl && contentEl) {
+        revealHandle?.destroy();
+        revealHandle = createReveal({
+          trigger: sectionEl,
+          targets: [contentEl],
+          yOffset: 0,
+        });
+      }
+    },
+
+    in(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.outro;
+      cancelStillTimer();
+      ctaTween?.kill();
+      ctaTween = null;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      clearInlineMotion(contentEl);
+
+      if (ctx.instant) {
+        pixelEngine.setProgress(1);
+        speech?.skipImmediately();
+        hasSpokenOnce = true;
+        speechTriggeredThisSceneIn = true;
+        showCta(true);
+        return gsap.timeline();
+      }
+
+      speech?.resetUnspoken();
+      hideCtaImmediately();
+
+      const remainingAssemble = cfg.assembleDuration * Math.max(0, 1 - pixelEngine.getProgress());
+      void pixelEngine.assemble({ duration: cfg.assembleDuration });
+
+      const tl = gsap.timeline({
+        onUpdate: () => {
+          tryTriggerSceneSpeech();
+        },
+        onComplete: () => {
+          tryTriggerSceneSpeech();
+          clearInlineMotion(contentEl);
+        },
+      });
+
+      const minInDur = ctx.fastInterrupt
+        ? Math.max(0.35, remainingAssemble + 0.05)
+        : (ctx.inDuration ?? CONFIG.scenes.timing.in);
+      const holdDur = Math.max(minInDur, remainingAssemble + 0.05);
+      tl.to({}, { duration: holdDur }, 0);
+
+      return tl;
+    },
+
+    out(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.outro;
+      const baseOutDur = ctx.outDuration ?? CONFIG.scenes.timing.out;
+      const curP = pixelEngine.getProgress();
+      const outDur = ctx.fastInterrupt
+        ? Math.max(0.28, Math.min(baseOutDur, 0.26 + curP * 0.34))
+        : baseOutDur;
+      const disperseDur = ctx.fastInterrupt ? cfg.disperseDuration * 0.65 : cfg.disperseDuration;
+      const textDur = ctx.fastInterrupt ? Math.min(0.28, outDur) : Math.min(cfg.outTextDuration, outDur);
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelStillTimer();
+      ctaTween?.kill();
+      ctaTween = null;
+
+      speech?.cancel(textDur);
+      void pixelEngine.disperse({ duration: disperseDur });
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          speech?.resetUnspoken();
+          hideCtaImmediately();
+        },
+      });
+
+      if (contentEl) {
+        tl.to(
+          contentEl,
+          {
+            y: -cfg.outLiftY * ctx.direction,
+            opacity: 0,
+            duration: textDur,
+            ease: cfg.outEase,
+          },
+          0,
+        );
+      }
+
+      if (tl.duration() < outDur) {
+        tl.to({}, { duration: outDur - tl.duration() }, tl.duration());
+      }
+
+      return tl;
+    },
+
+    onActive(): void {
+      isSceneActive = true;
+      tryTriggerSceneSpeech();
+    },
+
+    onInactive(): void {
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelStillTimer();
+      ctaTween?.kill();
+      ctaTween = null;
+      speech?.resetUnspoken();
+      hideCtaImmediately();
+      clearInlineMotion(contentEl);
+    },
+  };
+}
+
 export function destroy(): void {
   cancelStillTimer();
   revealHandle?.destroy();
@@ -418,10 +617,12 @@ export function destroy(): void {
   ctaTween = null;
   speech?.destroy();
   speech = null;
+  isSceneMode = false;
+  isSceneActive = false;
+  speechTriggeredThisSceneIn = false;
+  awaitingOriginForSceneSpeech = false;
+  hasSpeechOrigin = false;
 
-  if (sectionEl && handleOutroPointerDown) {
-    sectionEl.removeEventListener('pointerdown', handleOutroPointerDown);
-  }
   if (handleSkipKeyDown) {
     window.removeEventListener('keydown', handleSkipKeyDown);
   }
@@ -434,11 +635,11 @@ export function destroy(): void {
   }
 
   sectionEl = null;
+  contentEl = null;
   ctaWrapEl = null;
   speakHandler = null;
   clearHandler = null;
   openContactHandler = null;
-  handleOutroPointerDown = null;
   handleSkipKeyDown = null;
   handleWindowScroll = null;
 }

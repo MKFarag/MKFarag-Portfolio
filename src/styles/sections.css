@@ -2429,12 +2429,29 @@
 
 /* Responsive */
 @media (max-width: 767px) {
+  .site-brand {
+    flex: 0 0 auto;
+  }
+
+  .site-brand__mark {
+    padding: 0.24rem 0.45rem;
+    font-size: clamp(10px, 2.8vw, 12px);
+  }
+
   .site-brand__meta {
     display: none;
   }
 
   .site-nav {
-    gap: 0.35rem;
+    gap: clamp(0.35rem, 2vw, 0.85rem);
+  }
+
+  .site-nav__link {
+    min-width: 0;
+    padding-inline: 0.2rem;
+    font-size: clamp(9.5px, 2.7vw, 12px);
+    letter-spacing: 0.04em;
+    white-space: nowrap;
   }
 
   .hero__grid,
@@ -2684,3 +2701,199 @@
     margin-top: 0.2rem;
   }
 }
+
+/* ==========================================================================
+   EXPERIMENTAL SCENE MODE (strictly isolated under html.scenes — zero impact when flag is off)
+   ========================================================================== */
+
+html.scenes,
+html.scenes body {
+  overflow: hidden;
+  height: 100svh;
+  max-height: 100svh;
+  overscroll-behavior: none;
+}
+
+html.scenes .site-main {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100svh;
+  overflow: hidden;
+}
+
+html.scenes .section {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100svh;
+  min-height: 0;
+  max-height: 100svh;
+  overflow: hidden;
+  contain: layout style;
+  margin-top: 0 !important;
+  border-top: none;
+  scroll-margin-top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+html.scenes .section:not(.scene--visible) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+html.scenes .section:not(.scene--visible) .testimonial-card {
+  visibility: hidden !important;
+}
+
+html.scenes .section.scene--visible {
+  visibility: visible;
+  opacity: 1;
+}
+
+html.scenes .section.scene--leaving {
+  visibility: visible;
+  pointer-events: none;
+  z-index: 1;
+}
+
+html.scenes .section.scene--active {
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 2;
+}
+
+html.scenes .section.scene--entering {
+  visibility: visible;
+  pointer-events: none;
+  z-index: 3;
+}
+
+html.scenes .site-nav__link[aria-current='page'] {
+  color: var(--color-accent);
+}
+
+html.scenes .section [tabindex='-1']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Hero fit inside 100svh across 1015x880 .. 2560x1440 */
+html.scenes .section--hero {
+  display: flex;
+  align-items: center;
+  padding-top: calc(var(--header-height) + clamp(0.75rem, 2vh, 1.5rem));
+  padding-bottom: clamp(2.5rem, 5vh, 3.5rem);
+}
+
+html.scenes .hero__portrait-slot {
+  min-height: 0;
+}
+
+/* Projects fit strictly inside 100svh (removes the +24px legacy scroll clearance overflow) */
+html.scenes .section--projects.projects--3d {
+  --stage-pad-top: clamp(14px, 2.2vh, 24px);
+  padding-top: var(--header-height);
+  padding-bottom: 0;
+}
+
+html.scenes .projects-3d-stage {
+  height: calc(100svh - var(--header-height));
+  min-height: 0;
+}
+
+html.scenes .projects__header--3d {
+  top: calc(var(--header-height) + var(--stage-pad-top));
+}
+
+html.scenes .projects--3d .projects__container--3d-footer {
+  bottom: clamp(0.75rem, 2vh, 1.5rem);
+}
+
+/* Skills fit strictly inside 100svh with dynamic flex-1 sphere stage */
+html.scenes .section--skills {
+  padding-top: calc(var(--header-height) + clamp(0.75rem, 2.2vh, 1.75rem));
+  padding-bottom: clamp(0.75rem, 2.2vh, 1.75rem);
+  justify-content: space-between;
+}
+
+html.scenes .skills__container {
+  height: 100%;
+  min-height: 0;
+  justify-content: space-between;
+}
+
+html.scenes .skills__header {
+  flex: 0 0 auto;
+  margin-bottom: clamp(0.35rem, 1vh, 1rem);
+}
+
+html.scenes .skills__stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+}
+
+html.scenes .skills__sphere {
+  height: 100%;
+  min-height: 0;
+}
+
+html.scenes .skills__education {
+  flex: 0 0 auto;
+  margin-top: clamp(0.35rem, 1vh, 1rem);
+}
+
+/* Testimonials: heading pinned to top (matching Projects & Skills), coverflow centered in remaining space */
+html.scenes .section--testimonials {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding-top: calc(var(--header-height) + clamp(0.75rem, 2.2vh, 1.75rem));
+  padding-bottom: clamp(0.75rem, 2.2vh, 1.75rem);
+}
+
+html.scenes .testimonials__header {
+  flex: 0 0 auto;
+  margin-bottom: clamp(0.5rem, 1.5vh, 1.25rem);
+}
+
+html.scenes .testimonials__viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+/* Outro fit strictly inside 100svh across 1015x880 .. 2560x1440 (no clipped buttons or text) */
+html.scenes .section--outro {
+  padding-top: calc(var(--header-height) + clamp(0.5rem, 1.6vh, 1.4rem));
+  padding-bottom: clamp(0.75rem, 2vh, 1.5rem);
+  min-height: 0;
+}
+
+html.scenes .outro__content {
+  gap: clamp(0.6rem, 1.6vh, 1.25rem);
+  max-height: calc(100svh - var(--header-height) - 1.5rem);
+}
+
+html.scenes .outro__lines {
+  gap: clamp(0.32rem, 0.9vh, 0.65rem);
+  font-size: clamp(0.86rem, min(1.3vw, 1.9vh), 1.18rem);
+}
+
+html.scenes .outro__line:nth-child(4) {
+  font-size: clamp(1.25rem, min(2.25vw, 3.1vh), 2.1rem);
+}
+
+html.scenes .outro__actions-secondary {
+  flex-wrap: wrap;
+  gap: clamp(0.35rem, 0.6vw, 0.55rem);
+}
+
+html.scenes .outro__portrait-slot {
+  min-height: 0;
+}
+

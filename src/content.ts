@@ -45,6 +45,7 @@ export const CONTENT = {
     links: [
       { label: 'Projects', href: '#projects' },
       { label: 'Skills', href: '#skills' },
+      { label: 'Testimonials', href: '#testimonials' },
       { label: 'Contact', href: '#outro' },
     ] satisfies readonly NavLink[],
   },
@@ -240,5 +241,15 @@ export const CONTENT = {
     errorBodyPrefix: 'Please try again, or email me directly at',
     cooldownPrefix: 'Message recently sent. Please wait',
     cooldownSuffix: 's before sending another.',
+  },
+  scenes: {
+    announcementSuffix: 'section',
+    labels: {
+      hero: 'Intro',
+      projects: 'Projects',
+      skills: 'Skills',
+      people: 'Testimonials',
+      outro: 'Contact',
+    },
   },
 } as const;

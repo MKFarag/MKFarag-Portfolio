@@ -2,6 +2,7 @@ import gsap from 'gsap';
 
 import { CONFIG } from '../config';
 import { CONTENT, type SkillItem } from '../content';
+import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import { prefersReducedMotion } from '../utils/reducedMotion';
 import { createReveal, type RevealHandle } from '../utils/reveal';
 
@@ -21,7 +22,10 @@ interface SphereChip {
   readonly skill: SkillItem;
   readonly pos: Vec3;
   readonly entranceDelaySec: number;
+  readonly sceneRandomFrac: number;
   hoverBlend: number;
+  lastZIndex: number;
+  lastPointerEvents: string;
 }
 
 const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5));
@@ -34,6 +38,10 @@ let educationEl: HTMLParagraphElement | null = null;
 
 let chips: SphereChip[] = [];
 let radiusPx = 235;
+let lastRadiusWinW = 0;
+let lastRadiusWinH = 0;
+let lastRadiusStageW = 0;
+let lastRadiusStageH = 0;
 
 let isStaticMode = false;
 let isMobileMode = false;
@@ -46,11 +54,32 @@ let entranceTween: gsap.core.Tween | null = null;
 let entranceElapsedSec = 0;
 let maxEntranceDurationSec = 0;
 
-// Sphere orientation, smooth axis wobble & angular inertia (mouse tilt removed per S5)
+// Scene-mode isolated state (unused when flag is off):
+// - isSceneRunning keeps the rotation/render ticker running through in(), active, and out(), stopping only in onInactive().
+// - isSceneInteractive gates hover/drag/focus so input is active only after in() completes and disabled at the start of out().
+// - sceneIntro in [0, 1] is the single scalar owned by the sphere loop (GSAP never tweens sphere/chip transforms).
+let isSceneMode = false;
+let isSceneRunning = false;
+let isSceneInteractive = false;
+const sceneIntro = { value: 1 };
+
+// Sphere 3D orientation as an orthonormal 3x3 world-space rotation matrix (row-major).
+// Screen-space pre-multiplication eliminates Euler gimbal lock and left/right inversion after vertical tilt.
+let m00 = 1;
+let m01 = 0;
+let m02 = 0;
+let m10 = 0;
+let m11 = 1;
+let m12 = 0;
+let m20 = 0;
+let m21 = 0;
+let m22 = 1;
+
+// Cumulative angular counters (for diagnostics) & screen-space angular velocity (rad/s)
 let rotX: number = CONFIG.skillSphere.initialTiltXRad;
 let rotY = 0;
-let velX = 0;
-let velY = 0;
+let velX = 0; // screen-vertical pitch velocity (positive moves front down)
+let velY = 0; // screen-horizontal yaw velocity (positive moves front right)
 let autoRotateFactor = 1;
 let wobbleTimeSec = 0;
 let resumeAutoAfterMs = 0;
@@ -64,6 +93,7 @@ let downX = 0;
 let downY = 0;
 let prevX = 0;
 let prevY = 0;
+let lastMoveMs = 0;
 
 let tickerFn: ((_time: number, deltaMs: number) => void) | null = null;
 let activeObserver: IntersectionObserver | null = null;
@@ -74,6 +104,92 @@ let handleVisibilityChange: (() => void) | null = null;
 let handleStagePointerDown: ((event: PointerEvent) => void) | null = null;
 let handleStagePointerMove: ((event: PointerEvent) => void) | null = null;
 let handleStagePointerUp: ((event: PointerEvent) => void) | null = null;
+let handleKeyDown: ((event: KeyboardEvent) => void) | null = null;
+
+function resetOrientationMatrix(): void {
+  const tilt = -CONFIG.skillSphere.initialTiltXRad;
+  const c = Math.cos(tilt);
+  const s = Math.sin(tilt);
+  m00 = 1;
+  m01 = 0;
+  m02 = 0;
+  m10 = 0;
+  m11 = c;
+  m12 = s;
+  m20 = 0;
+  m21 = -s;
+  m22 = c;
+  rotX = CONFIG.skillSphere.initialTiltXRad;
+  rotY = 0;
+}
+
+function orthonormalizeMatrix(): void {
+  const len0 = Math.hypot(m00, m01, m02) || 1;
+  m00 /= len0;
+  m01 /= len0;
+  m02 /= len0;
+
+  const dot01 = m10 * m00 + m11 * m01 + m12 * m02;
+  m10 -= dot01 * m00;
+  m11 -= dot01 * m01;
+  m12 -= dot01 * m02;
+  const len1 = Math.hypot(m10, m11, m12) || 1;
+  m10 /= len1;
+  m11 /= len1;
+  m12 /= len1;
+
+  // Row 2 = Row 0 x Row 1 (preserves det = +1)
+  m20 = m01 * m12 - m02 * m11;
+  m21 = m02 * m10 - m00 * m12;
+  m22 = m00 * m11 - m01 * m10;
+}
+
+/**
+ * Pre-multiplies the sphere orientation in screen space:
+ * - dYaw > 0 always turns front chips strictly RIGHT (around screen vertical Y axis).
+ * - dPitch > 0 always turns front chips strictly DOWN (around screen horizontal X axis).
+ */
+function applyScreenRotation(dYaw: number, dPitch: number): void {
+  if (dYaw !== 0) {
+    const cy = Math.cos(dYaw);
+    const sy = Math.sin(dYaw);
+    const n00 = cy * m00 + sy * m20;
+    const n01 = cy * m01 + sy * m21;
+    const n02 = cy * m02 + sy * m22;
+    const n20 = -sy * m00 + cy * m20;
+    const n21 = -sy * m01 + cy * m21;
+    const n22 = -sy * m02 + cy * m22;
+    m00 = n00;
+    m01 = n01;
+    m02 = n02;
+    m20 = n20;
+    m21 = n21;
+    m22 = n22;
+    rotY += dYaw;
+  }
+
+  if (dPitch !== 0) {
+    const cx = Math.cos(dPitch);
+    const sx = Math.sin(dPitch);
+    const n10 = cx * m10 + sx * m20;
+    const n11 = cx * m11 + sx * m21;
+    const n12 = cx * m12 + sx * m22;
+    const n20 = -sx * m10 + cx * m20;
+    const n21 = -sx * m11 + cx * m21;
+    const n22 = -sx * m12 + cx * m22;
+    m10 = n10;
+    m11 = n11;
+    m12 = n12;
+    m20 = n20;
+    m21 = n21;
+    m22 = n22;
+    rotX -= dPitch;
+  }
+
+  if (dYaw !== 0 || dPitch !== 0) {
+    orthonormalizeMatrix();
+  }
+}
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
@@ -86,6 +202,16 @@ function lerp(a: number, b: number, t: number): number {
 function easeOutCubic(t: number): number {
   const inv = 1 - t;
   return 1 - inv * inv * inv;
+}
+
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 function chordDistSq(a: Vec3, b: Vec3): number {
@@ -205,6 +331,27 @@ function pickMaximallySpacedIndices(points: readonly Vec3[], k: number): number[
   return selected;
 }
 
+function ensureSphereRadius(force = false): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const sw = stageEl?.clientWidth ?? 0;
+  const sh = stageEl?.clientHeight ?? 0;
+  if (
+    !force &&
+    lastRadiusWinW === w &&
+    lastRadiusWinH === h &&
+    lastRadiusStageW === sw &&
+    lastRadiusStageH === sh &&
+    radiusPx > 0
+  ) {
+    return;
+  }
+  lastRadiusWinW = w;
+  lastRadiusWinH = h;
+  lastRadiusStageW = sw;
+  lastRadiusStageH = sh;
+  radiusPx = computeSphereRadius();
+}
 function computeSphereRadius(): number {
   const ss = CONFIG.skillSphere;
   const count = CONTENT.skillsSection.skills.length;
@@ -238,10 +385,6 @@ function renderSphereChips(dtSec: number): void {
   if (isStaticMode || chips.length === 0) return;
 
   const ss = CONFIG.skillSphere;
-  const cosX = Math.cos(rotX);
-  const sinX = Math.sin(rotX);
-  const cosY = Math.cos(rotY);
-  const sinY = Math.sin(rotY);
   const fov = radiusPx * ss.fovMultiplier;
   const hoverRate = 1 - Math.exp(-ss.hoverEaseRate * dtSec);
 
@@ -256,35 +399,22 @@ function renderSphereChips(dtSec: number): void {
       chip.hoverBlend = targetHover;
     }
 
-    // Before the section enters reveal window, keep chips parked invisibly at center.
-    if (!hasEnteredThisVisit) {
+    // Before the section enters reveal window (legacy mode), keep chips parked invisibly at center.
+    if (!isSceneMode && !hasEnteredThisVisit) {
       chip.el.style.transform = 'translate3d(0px, 0px, 0px) translate(-50%, -50%) scale(0.3)';
       chip.el.style.opacity = '0';
       chip.el.style.zIndex = '1';
       chip.el.style.pointerEvents = 'none';
+      chip.lastZIndex = 1;
+      chip.lastPointerEvents = 'none';
       continue;
     }
 
-    let expand = 1;
-    let entranceFade = 1;
-    if (isEntering) {
-      const raw = (entranceElapsedSec - chip.entranceDelaySec) / ss.entranceDurationSec;
-      const local = clamp(raw, 0, 1);
-      expand = easeOutCubic(local);
-      entranceFade = clamp(local * 2.2, 0, 1);
-    }
-
-    // Rotate unit sphere coordinates around Y then X.
+    // Rotate unit sphere coordinates through the screen-space orthonormal 3x3 orientation matrix.
     const { x: x0, y: y0, z: z0 } = chip.pos;
-    const x1 = x0 * cosY + z0 * sinY;
-    const z1 = -x0 * sinY + z0 * cosY;
-
-    const y2 = y0 * cosX - z1 * sinX;
-    const z2 = y0 * sinX + z1 * cosX;
-
-    const persp = fov / Math.max(40, fov - z2 * radiusPx);
-    const screenX = x1 * radiusPx * persp * expand;
-    const screenY = y2 * radiusPx * persp * expand;
+    const x1 = m00 * x0 + m01 * y0 + m02 * z0;
+    const y2 = m10 * x0 + m11 * y0 + m12 * z0;
+    const z2 = m20 * x0 + m21 * y0 + m22 * z0;
 
     // Depth cues (0 = farthest back, 1 = closest front).
     const depth = (z2 + 1) * 0.5;
@@ -293,27 +423,76 @@ function renderSphereChips(dtSec: number): void {
 
     const hb = chip.hoverBlend;
     const baseScale = lerp(depthScale, ss.hoverScale, hb);
-    const finalScale = isEntering ? lerp(0.32, baseScale, expand) : baseScale;
-    const finalOpacity = lerp(depthOpacity, 1, hb) * entranceFade;
+
+    let screenX: number;
+    let screenY: number;
+    let finalScale: number;
+    let finalOpacity: number;
+    let nextPtr: string;
+
+    if (isSceneMode) {
+      // Single intro scalar in [0, 1] owned by the sphere loop (per-chip stagger in first 40%).
+      const scfg = CONFIG.scenes.skills;
+      const spread = scfg.chipStaggerSpread;
+      const local = clamp((sceneIntro.value - chip.sceneRandomFrac * spread) / Math.max(0.01, 1 - spread), 0, 1);
+      const radiusMult = lerp(scfg.introRadiusMin, 1, local);
+      const chipScaleMult = lerp(scfg.introChipScaleMin, 1, local);
+      const effRadius = radiusPx * radiusMult;
+      const persp = fov / Math.max(40, fov - z2 * effRadius);
+
+      screenX = x1 * effRadius * persp;
+      screenY = y2 * effRadius * persp;
+      finalScale = baseScale * chipScaleMult;
+      finalOpacity = lerp(depthOpacity, 1, hb) * local;
+      nextPtr = isSceneInteractive && finalOpacity > 0.12 ? 'auto' : 'none';
+    } else {
+      let expand = 1;
+      let entranceFade = 1;
+      if (isEntering) {
+        const raw = (entranceElapsedSec - chip.entranceDelaySec) / ss.entranceDurationSec;
+        const local = clamp(raw, 0, 1);
+        expand = easeOutCubic(local);
+        entranceFade = clamp(local * 2.2, 0, 1);
+      }
+
+      const persp = fov / Math.max(40, fov - z2 * radiusPx);
+      screenX = x1 * radiusPx * persp * expand;
+      screenY = y2 * radiusPx * persp * expand;
+      finalScale = isEntering ? lerp(0.32, baseScale, expand) : baseScale;
+      finalOpacity = lerp(depthOpacity, 1, hb) * entranceFade;
+      nextPtr = finalOpacity > 0.12 ? 'auto' : 'none';
+    }
+
     const zIndex = hb > 0.05 ? 100 : Math.round(depth * 60) + 1;
 
     // Upright billboard: translate3d + uniform scale only, never rotate text.
     chip.el.style.transform = `translate3d(${screenX.toFixed(1)}px, ${screenY.toFixed(1)}px, 0px) translate(-50%, -50%) scale(${finalScale.toFixed(4)})`;
-    chip.el.style.opacity = finalOpacity.toFixed(3);
-    chip.el.style.zIndex = String(zIndex);
-    chip.el.style.pointerEvents = finalOpacity > 0.12 ? 'auto' : 'none';
+    chip.el.style.opacity = finalOpacity <= 0.002 ? '0' : finalOpacity.toFixed(3);
+    if (chip.lastZIndex !== zIndex) {
+      chip.el.style.zIndex = String(zIndex);
+      chip.lastZIndex = zIndex;
+    }
+    if (chip.lastPointerEvents !== nextPtr) {
+      chip.el.style.pointerEvents = nextPtr;
+      chip.lastPointerEvents = nextPtr;
+    }
   }
 }
 
 function tickSphere(deltaMs: number): void {
-  if (isStaticMode || !isNearViewport || isTabHidden) return;
+  if (isStaticMode || isTabHidden) return;
+  if (isSceneMode ? !isSceneRunning : !isNearViewport) return;
 
   const ss = CONFIG.skillSphere;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
   const nowMs = performance.now();
 
-  // Ease auto-rotation to a stop (~0.4s) when hovering/focusing a chip, dragging, or within 2s post-drag.
-  const shouldPauseAuto = isDragging || hoveredIndex !== -1 || nowMs < resumeAutoAfterMs;
+  // Ease auto-rotation to a stop (~0.4s) when hovering/focusing a chip, dragging, or within post-drag cooldown.
+  // While entering/leaving in scene mode (non-interactive), auto-rotation runs continuously.
+  const shouldPauseAuto =
+    isSceneMode && !isSceneInteractive
+      ? false
+      : isDragging || hoveredIndex !== -1 || nowMs < resumeAutoAfterMs;
   const targetAuto = shouldPauseAuto ? 0 : 1;
   const autoRate = targetAuto < autoRotateFactor ? ss.hoverStopEaseRate : ss.autoResumeEaseRate;
   autoRotateFactor += (targetAuto - autoRotateFactor) * (1 - Math.exp(-autoRate * dtSec));
@@ -332,8 +511,8 @@ function tickSphere(deltaMs: number): void {
     if (Math.abs(velX) < 0.004) velX = 0;
     if (Math.abs(velY) < 0.004) velY = 0;
 
-    rotX += velX * dtSec;
-    rotY += velY * dtSec;
+    let stepYaw = velY * dtSec;
+    let stepPitch = velX * dtSec;
 
     if (autoRotateFactor > 0.001) {
       wobbleTimeSec += dtSec * autoRotateFactor;
@@ -346,9 +525,11 @@ function tickSphere(deltaMs: number): void {
         (Math.sin(wobbleTimeSec * 0.29 + 1.1) * 0.65 +
           Math.cos(wobbleTimeSec * 0.471 + 2.4) * 0.35);
 
-      rotY += autoVelY * autoRotateFactor * dtSec;
-      rotX += autoVelX * autoRotateFactor * dtSec;
+      stepYaw += autoVelY * autoRotateFactor * dtSec;
+      stepPitch -= autoVelX * autoRotateFactor * dtSec;
     }
+
+    applyScreenRotation(stepYaw, stepPitch);
   }
 
   renderSphereChips(dtSec);
@@ -508,6 +689,8 @@ function bindInteractions(): void {
 
   handleStagePointerDown = (event: PointerEvent): void => {
     if (isStaticMode) return;
+    if (isSceneMode && !isSceneInteractive) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     pointerDown = true;
     isDragging = false;
     activePointerId = event.pointerId;
@@ -515,12 +698,14 @@ function bindInteractions(): void {
     downY = event.clientY;
     prevX = event.clientX;
     prevY = event.clientY;
+    lastMoveMs = performance.now();
     velX = 0;
     velY = 0;
   };
 
   handleStagePointerMove = (event: PointerEvent): void => {
     if (!pointerDown || activePointerId !== event.pointerId || isStaticMode) return;
+    if (isSceneMode && !isSceneInteractive) return;
 
     const totalDx = event.clientX - downX;
     const totalDy = event.clientY - downY;
@@ -530,34 +715,40 @@ function bindInteractions(): void {
       stageEl?.classList.add('skills__stage--dragging');
       stageEl?.setPointerCapture(event.pointerId);
       setHoveredChip(-1);
+      prevX = event.clientX;
+      prevY = event.clientY;
+      lastMoveMs = performance.now();
     }
 
     if (!isDragging) return;
 
-    resumeAutoAfterMs = performance.now() + CONFIG.skillSphere.dragResumeDelayMs;
+    const nowMs = performance.now();
+    resumeAutoAfterMs = nowMs + CONFIG.skillSphere.dragResumeDelayMs;
 
     const dx = event.clientX - prevX;
     const dy = event.clientY - prevY;
+    const dtSec = clamp((nowMs - lastMoveMs) * 0.001, 0.004, 0.05);
     prevX = event.clientX;
     prevY = event.clientY;
+    lastMoveMs = nowMs;
 
     const sens = CONFIG.skillSphere.dragSensitivity;
-    const dRotY = dx * sens;
-    const dRotX = -dy * sens;
+    const dYaw = dx * sens;
+    const dPitch = dy * sens;
 
-    rotY += dRotY;
-    rotX += dRotX;
+    applyScreenRotation(dYaw, dPitch);
 
-    // Convert per-event delta into angular velocity (rad/s) for smooth post-drag inertia.
+    // Frame-rate-independent screen-space angular velocity (rad/s) for smooth post-drag inertia.
     const maxV = CONFIG.skillSphere.maxInertiaVel;
-    velY = clamp(velY * 0.45 + dRotY * 42 * 0.55, -maxV, maxV);
-    velX = clamp(velX * 0.45 + dRotX * 42 * 0.55, -maxV, maxV);
+    velY = clamp(velY * 0.45 + (dYaw / dtSec) * 0.55, -maxV, maxV);
+    velX = clamp(velX * 0.45 + (dPitch / dtSec) * 0.55, -maxV, maxV);
   };
 
   handleStagePointerUp = (event: PointerEvent): void => {
     if (!pointerDown || activePointerId !== event.pointerId) return;
 
     const wasDragging = isDragging;
+    const staleMs = performance.now() - lastMoveMs;
     pointerDown = false;
     isDragging = false;
     activePointerId = null;
@@ -568,7 +759,10 @@ function bindInteractions(): void {
     }
 
     if (wasDragging) {
-      // Resume automatic rotation ~2s after drag/touch interaction finishes (S5).
+      if (staleMs > 90) {
+        velX = 0;
+        velY = 0;
+      }
       resumeAutoAfterMs = performance.now() + CONFIG.skillSphere.dragResumeDelayMs;
       return;
     }
@@ -586,10 +780,40 @@ function bindInteractions(): void {
     }
   };
 
+  handleKeyDown = (event: KeyboardEvent): void => {
+    if (isStaticMode || isTabHidden) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (document.documentElement.classList.contains('is-modal-open')) return;
+
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest('input, textarea, select, [contenteditable]')) return;
+
+    if (isSceneMode) {
+      if (!isSceneInteractive) return;
+    } else {
+      if (!isNearViewport || !sectionEl) return;
+      const focusInside = Boolean(target && sectionEl.contains(target));
+      if (!focusInside) {
+        const rect = sectionEl.getBoundingClientRect();
+        const vh = window.innerHeight || 800;
+        if (!(rect.top < vh * 0.55 && rect.bottom > vh * 0.45)) return;
+      }
+    }
+
+    event.preventDefault();
+    setHoveredChip(-1);
+    const dir = event.key === 'ArrowRight' ? 1 : -1;
+    const maxV = CONFIG.skillSphere.maxInertiaVel;
+    velY = clamp(velY * 0.35 + dir * 2.4, -maxV, maxV);
+    resumeAutoAfterMs = performance.now() + CONFIG.skillSphere.dragResumeDelayMs;
+  };
+
   stageEl.addEventListener('pointerdown', handleStagePointerDown);
   stageEl.addEventListener('pointermove', handleStagePointerMove);
   stageEl.addEventListener('pointerup', handleStagePointerUp);
   stageEl.addEventListener('pointercancel', handleStagePointerUp);
+  document.addEventListener('keydown', handleKeyDown);
 }
 
 function unbindInteractions(): void {
@@ -601,9 +825,13 @@ function unbindInteractions(): void {
       stageEl.removeEventListener('pointercancel', handleStagePointerUp);
     }
   }
+  if (handleKeyDown) {
+    document.removeEventListener('keydown', handleKeyDown);
+  }
   handleStagePointerDown = null;
   handleStagePointerMove = null;
   handleStagePointerUp = null;
+  handleKeyDown = null;
 }
 
 export function onEntranceSpark(handler: (point: SphereSparkPoint) => void): void {
@@ -628,8 +856,10 @@ export function syncViewportMode(): void {
 
   if (prevStatic !== isStaticMode) {
     resetForReplay();
-    setupObservers();
-    setupReveal();
+    if (!isSceneMode) {
+      setupObservers();
+      setupReveal();
+    }
   } else {
     renderSphereChips(0.016);
   }
@@ -643,8 +873,7 @@ export function init(): void {
   isTabHidden = document.hidden;
   isStaticMode = prefersReducedMotion();
   isMobileMode = window.innerWidth < CONFIG.breakpoints.mobile;
-  rotX = ss.initialTiltXRad;
-  rotY = 0;
+  resetOrientationMatrix();
   velX = 0;
   velY = 0;
   autoRotateFactor = 1;
@@ -712,6 +941,7 @@ export function init(): void {
   }
   const slotAssignment = [...hlIndices, ...regIndices];
 
+  const sceneRand = createSeededRandom(90210);
   orderedSkills.forEach((skill, idx) => {
     const li = document.createElement('li');
     li.className = skill.highlight ? 'skill-chip skill-chip--highlighted' : 'skill-chip';
@@ -720,6 +950,7 @@ export function init(): void {
     li.tabIndex = 0;
 
     li.addEventListener('pointerenter', (event: PointerEvent) => {
+      if (isSceneMode && !isSceneInteractive) return;
       if (event.pointerType === 'mouse' && !isDragging && !isStaticMode) {
         setHoveredChip(idx);
       }
@@ -730,6 +961,7 @@ export function init(): void {
       }
     });
     li.addEventListener('focus', () => {
+      if (isSceneMode && !isSceneInteractive) return;
       if (!isStaticMode) setHoveredChip(idx);
     });
     li.addEventListener('blur', () => {
@@ -744,7 +976,10 @@ export function init(): void {
       skill,
       pos: point,
       entranceDelaySec: idx * ss.entranceStaggerSec,
+      sceneRandomFrac: sceneRand(),
       hoverBlend: 0,
+      lastZIndex: -1,
+      lastPointerEvents: '',
     });
   });
 
@@ -799,8 +1034,261 @@ export function init(): void {
       hoveredIndex,
       isDragging,
       resumeCooldownMs: Math.max(0, Math.round(resumeAutoAfterMs - performance.now())),
+      intro: Number(sceneIntro.value.toFixed(3)),
+      isRunning: isSceneMode ? isSceneRunning : isNearViewport,
+      isInteractive: isSceneMode ? isSceneInteractive : !isStaticMode,
+      radiusPx,
     }),
   });
+}
+
+function clearInlineMotion(el: HTMLElement | null): void {
+  if (!el) return;
+  gsap.set(el, { clearProps: 'opacity,visibility,transform' });
+}
+
+export function getSceneDefinition(): SceneDefinition | null {
+  if (!sectionEl) return null;
+  const el = sectionEl;
+
+  return {
+    id: 'skills',
+    hash: '#skills',
+    label: CONTENT.scenes.labels.skills,
+    el,
+    headingSelector: '#skills-heading',
+    hasPortrait: false,
+
+    mount(): void {
+      isSceneMode = true;
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      sceneIntro.value = 0;
+      hasEnteredThisVisit = true;
+      isEntering = false;
+      entranceTween?.kill();
+      entranceTween = null;
+      revealHandle?.destroy();
+      revealHandle = null;
+      teardownObservers();
+      stopTicker();
+      setHoveredChip(-1);
+      ensureSphereRadius(true);
+      clearInlineMotion(headerEl);
+      clearInlineMotion(stageEl);
+      clearInlineMotion(listEl);
+      clearInlineMotion(educationEl);
+      renderSphereChips(0.016);
+    },
+
+    unmount(): void {
+      isSceneMode = false;
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      sceneIntro.value = 1;
+      stopTicker();
+      setHoveredChip(-1);
+      clearInlineMotion(headerEl);
+      clearInlineMotion(stageEl);
+      clearInlineMotion(listEl);
+      clearInlineMotion(educationEl);
+      if (!isStaticMode) {
+        resetForReplay();
+        setupObservers();
+      }
+      setupReveal();
+    },
+
+    in(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.skills;
+      const inDur = cfg.inDuration;
+      isSceneRunning = true;
+      isSceneInteractive = false;
+      hasEnteredThisVisit = true;
+      isEntering = false;
+      setHoveredChip(-1);
+      pointerDown = false;
+      isDragging = false;
+      activePointerId = null;
+      stageEl?.classList.remove('skills__stage--dragging');
+      autoRotateFactor = Math.max(autoRotateFactor, 0.5);
+      resumeAutoAfterMs = 0;
+
+      ensureSphereRadius(false);
+      // Never tween stageEl or listEl transforms; guarantee spotless state before loop draws.
+      clearInlineMotion(stageEl);
+      clearInlineMotion(listEl);
+
+      if (ctx.instant) {
+        sceneIntro.value = 1;
+        clearInlineMotion(headerEl);
+        clearInlineMotion(educationEl);
+        renderSphereChips(0.016);
+        startTicker();
+        return gsap.timeline();
+      }
+
+      const reverseInPlace = Boolean(ctx.fastInterrupt) && sceneIntro.value > 0.01;
+      if (!reverseInPlace) {
+        sceneIntro.value = 0;
+      }
+      const effectiveInDur = reverseInPlace ? Math.max(0.28, inDur * (1 - sceneIntro.value)) : inDur;
+      renderSphereChips(0.016);
+      startTicker();
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          sceneIntro.value = 1;
+          clearInlineMotion(headerEl);
+          clearInlineMotion(stageEl);
+          clearInlineMotion(listEl);
+          clearInlineMotion(educationEl);
+          renderSphereChips(0.016);
+        },
+      });
+
+      if (headerEl) {
+        if (reverseInPlace) {
+          tl.to(
+            headerEl,
+            { opacity: 1, y: 0, duration: Math.min(0.35, effectiveInDur), ease: cfg.inEase },
+            0,
+          );
+        } else {
+          tl.fromTo(
+            headerEl,
+            { opacity: 0, y: cfg.headingRiseY * ctx.direction },
+            { opacity: 1, y: 0, duration: Math.min(0.5, inDur), ease: cfg.inEase },
+            0,
+          );
+        }
+      }
+
+      tl.to(
+        sceneIntro,
+        {
+          value: 1,
+          duration: effectiveInDur,
+          ease: cfg.inEase,
+        },
+        0,
+      );
+
+      if (educationEl) {
+        if (reverseInPlace) {
+          tl.to(
+            educationEl,
+            { opacity: 1, y: 0, duration: Math.min(0.35, effectiveInDur), ease: cfg.inEase },
+            0,
+          );
+        } else {
+          tl.fromTo(
+            educationEl,
+            { opacity: 0, y: cfg.educationRiseY * ctx.direction },
+            { opacity: 1, y: 0, duration: cfg.educationInDuration, ease: cfg.inEase },
+            cfg.educationInDelay,
+          );
+        }
+      }
+
+      return tl;
+    },
+
+    out(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.skills;
+      const outDur = ctx.fastInterrupt
+        ? clamp(cfg.outDuration * Math.max(0.38, sceneIntro.value), 0.24, cfg.outDuration * 0.72)
+        : cfg.outDuration;
+      // Disable hover/drag at the start of out(), but KEEP rotation & render loop running until onInactive().
+      isSceneInteractive = false;
+      isSceneRunning = true;
+      setHoveredChip(-1);
+      pointerDown = false;
+      isDragging = false;
+      activePointerId = null;
+      stageEl?.classList.remove('skills__stage--dragging');
+      autoRotateFactor = Math.max(autoRotateFactor, 0.45);
+      resumeAutoAfterMs = 0;
+      startTicker();
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          sceneIntro.value = 0;
+          renderSphereChips(0.016);
+        },
+      });
+
+      tl.to(
+        sceneIntro,
+        {
+          value: 0,
+          duration: outDur,
+          ease: cfg.outEase,
+        },
+        0,
+      );
+
+      const fadeEls = [headerEl, educationEl].filter((x): x is HTMLElement => x !== null);
+      if (fadeEls.length > 0) {
+        tl.to(
+          fadeEls,
+          {
+            opacity: 0,
+            duration: outDur * 0.9,
+            ease: cfg.outEase,
+          },
+          0,
+        );
+      }
+
+      return tl;
+    },
+
+    onActive(): void {
+      isSceneRunning = true;
+      isSceneInteractive = true;
+      isNearViewport = true;
+      hasEnteredThisVisit = true;
+      isEntering = false;
+      sceneIntro.value = 1;
+      clearInlineMotion(headerEl);
+      clearInlineMotion(stageEl);
+      clearInlineMotion(listEl);
+      clearInlineMotion(educationEl);
+      ensureSphereRadius(false);
+      renderSphereChips(0.016);
+      startTicker();
+    },
+
+    onInactive(): void {
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      isNearViewport = false;
+      stopTicker();
+      setHoveredChip(-1);
+      pointerDown = false;
+      isDragging = false;
+      activePointerId = null;
+      velX = 0;
+      velY = 0;
+      stageEl?.classList.remove('skills__stage--dragging');
+      sceneIntro.value = 0;
+      renderSphereChips(0.016);
+      clearInlineMotion(headerEl);
+      clearInlineMotion(stageEl);
+      clearInlineMotion(listEl);
+      clearInlineMotion(educationEl);
+    },
+
+    isLoopRunning(): boolean {
+      return tickerFn !== null && !isStaticMode && !isTabHidden && (isSceneMode ? isSceneRunning : isNearViewport);
+    },
+
+    onResize(): void {
+      ensureSphereRadius(true);
+      renderSphereChips(0.016);
+    },
+  };
 }
 
 export function destroy(): void {
@@ -808,6 +1296,10 @@ export function destroy(): void {
   revealHandle = null;
   entranceTween?.kill();
   entranceTween = null;
+  isSceneMode = false;
+  isSceneRunning = false;
+  isSceneInteractive = false;
+  sceneIntro.value = 1;
   teardownObservers();
   stopTicker();
   unbindInteractions();

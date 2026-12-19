@@ -10,6 +10,7 @@ import {
   type ProjectCategoryId,
 } from '../projects';
 import { createReveal, type RevealHandle } from '../utils/reveal';
+import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import type { Projects3DHandle } from './projectsScene3d';
 
 export interface CardScatterRect {
@@ -57,6 +58,7 @@ let sectionEl: HTMLElement | null = null;
 let mm: gsap.MatchMedia | null = null;
 let scatterCallback: ((rect: CardScatterRect) => void) | null = null;
 let activeResizeSync: (() => void) | null = null;
+let activeDesktopSceneDef: SceneDefinition | null = null;
 
 function clamp(value: number, min: number, max: number): number {
   return value < min ? min : value > max ? max : value;
@@ -334,6 +336,10 @@ function mountDesktop3DScene(): () => void {
 
   let isCleanedUp = false;
   let loadStarted = false;
+  let isSceneMode = false;
+  let isSceneRunning = false;
+  let isSceneInteractive = false;
+  let pendingScenePhase: 'idle' | 'empty' | 'entering' | 'normal' | 'exiting' = 'idle';
   let sceneHandle: Projects3DHandle | null = null;
   let fallbackCleanup: (() => void) | null = null;
   const sceneProgress = { value: 0 };
@@ -387,23 +393,31 @@ function mountDesktop3DScene(): () => void {
     });
   }
 
-  const revealHandle: RevealHandle = createReveal({
-    trigger: root,
-    targets: [heading, hintEl, stageEl],
-    syncedTargets: [footerContainer],
-    onEnter: () => {
-      tweenSceneProgress(1, CONFIG.reveal.duration);
-    },
-    onReverseStart: () => {
-      tweenSceneProgress(0, CONFIG.reveal.reverseDuration);
-    },
-  });
+  let revealHandle: RevealHandle | null = null;
+
+  function buildDesktopReveal(): void {
+    revealHandle?.destroy();
+    revealHandle = createReveal({
+      trigger: root,
+      targets: [heading, hintEl, stageEl],
+      syncedTargets: [footerContainer],
+      onEnter: () => {
+        tweenSceneProgress(1, CONFIG.reveal.duration);
+      },
+      onReverseStart: () => {
+        tweenSceneProgress(0, CONFIG.reveal.reverseDuration);
+      },
+    });
+  }
+
+  buildDesktopReveal();
 
   function switchToStaticFallback(): void {
     if (isCleanedUp) return;
     sceneTween?.kill();
     sceneTween = null;
-    revealHandle.destroy();
+    revealHandle?.destroy();
+    revealHandle = null;
     sceneHandle?.destroy();
     sceneHandle = null;
     lazyObserver.disconnect();
@@ -412,11 +426,12 @@ function mountDesktop3DScene(): () => void {
     fallbackCleanup = mountReducedStaticGrid();
   }
 
-  // Dynamically import Three.js scene ONLY when within ~1.5 viewports
+  // Dynamically import Three.js scene ONLY when within ~1.5 viewports (or on scene-mode navigation)
   const loadScene = (): void => {
     if (loadStarted || isCleanedUp) return;
     loadStarted = true;
     lazyObserver.disconnect();
+    window.removeEventListener('scroll', handleLazyScrollArm);
 
     void import('./projectsScene3d')
       .then((mod) => {
@@ -432,7 +447,23 @@ function mountDesktop3DScene(): () => void {
         });
         if (!handle) return;
         sceneHandle = handle;
-        syncSceneProgress();
+        if (isSceneMode) {
+          sceneHandle.setSceneMode(true);
+          if (pendingScenePhase === 'empty') {
+            sceneHandle.prepareEmptyEntrance();
+          } else if (pendingScenePhase === 'entering') {
+            sceneHandle.prepareEmptyEntrance();
+            sceneHandle.startEntranceFlow();
+          } else if (pendingScenePhase === 'exiting') {
+            sceneHandle.startExitAcceleration();
+          } else if (pendingScenePhase === 'normal') {
+            sceneHandle.finishEntranceImmediate();
+          }
+          sceneHandle.setSceneRunning(isSceneRunning);
+          sceneHandle.setSceneInteractive(isSceneInteractive);
+        } else {
+          syncSceneProgress();
+        }
         activeResizeSync = () => {
           sceneHandle?.resize();
         };
@@ -471,26 +502,242 @@ function mountDesktop3DScene(): () => void {
   };
 
   // Keep Three.js strictly lazy on initial above-the-fold load at scrollY = 0;
-  // arm immediately if already scrolled/deep-linked or as soon as scrolling begins.
-  const initialRect = root.getBoundingClientRect();
-  if (window.scrollY >= 24 || initialRect.top < window.innerHeight) {
-    armLazyObserver();
-  } else {
-    window.addEventListener('scroll', handleLazyScrollArm, { passive: true });
+  // in scene mode, loadScene() is triggered on demand by prepare()/in() instead of scroll.
+  if (!document.documentElement.classList.contains('scenes')) {
+    const initialRect = root.getBoundingClientRect();
+    if (window.scrollY >= 24 || initialRect.top < window.innerHeight) {
+      armLazyObserver();
+    } else {
+      window.addEventListener('scroll', handleLazyScrollArm, { passive: true });
+    }
   }
 
   activeResizeSync = () => {
     sceneHandle?.resize();
   };
 
+  function clearSceneInlineMotion(): void {
+    gsap.set([heading, hintEl, stageEl, footerContainer], {
+      clearProps: 'opacity,visibility,transform',
+    });
+    if (stageEl.style.pointerEvents) stageEl.style.pointerEvents = '';
+  }
+
+  activeDesktopSceneDef = {
+    id: 'projects',
+    hash: '#projects',
+    label: CONTENT.scenes.labels.projects,
+    el: root,
+    headingSelector: '#projects-heading',
+    hasPortrait: false,
+
+    mount(): void {
+      isSceneMode = true;
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      pendingScenePhase = 'idle';
+      sceneTween?.kill();
+      sceneTween = null;
+      revealHandle?.destroy();
+      revealHandle = null;
+      window.removeEventListener('scroll', handleLazyScrollArm);
+      lazyObserver.disconnect();
+      clearSceneInlineMotion();
+      if (sceneHandle) {
+        sceneHandle.setSceneMode(true);
+        sceneHandle.setSceneRunning(false);
+        sceneHandle.setSceneInteractive(false);
+      }
+    },
+
+    unmount(): void {
+      isSceneMode = false;
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      pendingScenePhase = 'idle';
+      clearSceneInlineMotion();
+      if (sceneHandle) {
+        sceneHandle.resetToShelfImmediate();
+        sceneHandle.setSceneMode(false);
+        sceneHandle.setSceneRunning(true);
+        sceneHandle.setSceneInteractive(true);
+      }
+      if (!isCleanedUp) {
+        buildDesktopReveal();
+      }
+    },
+
+    prepare(): void {
+      loadScene();
+    },
+
+    in(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const pCfg = CONFIG.scenes.projects;
+      isSceneInteractive = false;
+      isSceneRunning = true;
+      stageEl.style.pointerEvents = 'none';
+      loadScene();
+
+      if (ctx.instant) {
+        pendingScenePhase = 'normal';
+        clearSceneInlineMotion();
+        sceneHandle?.finishEntranceImmediate();
+        sceneHandle?.setSceneRunning(true);
+        sceneHandle?.setSceneInteractive(false);
+        return gsap.timeline();
+      }
+
+      // G3: Stage starts 100% EMPTY while heading & hint fade in (0.4s); then boxes spawn one-by-one from right edge
+      // and decelerate smoothly into normal flow over T = 1.6s (same right-to-left motion on forward & backward).
+      pendingScenePhase = 'empty';
+      sceneHandle?.prepareEmptyEntrance();
+
+      const headDur = pCfg.headingInDuration;
+      const totalDur = headDur + pCfg.inDecelDurationSec;
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          pendingScenePhase = 'normal';
+          sceneHandle?.finishEntranceImmediate();
+          clearSceneInlineMotion();
+        },
+      });
+
+      tl.fromTo(
+        [heading, hintEl],
+        { opacity: 0, y: pCfg.headingRiseY * ctx.direction },
+        {
+          opacity: 1,
+          y: 0,
+          duration: headDur,
+          stagger: pCfg.headingStagger,
+          ease: pCfg.inEase,
+        },
+        0,
+      );
+
+      tl.call(
+        () => {
+          pendingScenePhase = 'entering';
+          sceneHandle?.startEntranceFlow();
+        },
+        undefined,
+        headDur,
+      );
+
+      tl.fromTo(
+        footerContainer,
+        { opacity: 0 },
+        { opacity: 1, duration: 0.4, ease: pCfg.inEase },
+        headDur + pCfg.inDecelDurationSec * 0.55,
+      );
+
+      if (tl.duration() < totalDur) {
+        tl.to({}, { duration: totalDur - tl.duration() }, tl.duration());
+      }
+
+      return tl;
+    },
+
+    out(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const pCfg = CONFIG.scenes.projects;
+      const fast = Boolean(ctx.fastInterrupt);
+      // G3 & G6: Disable interactivity immediately, keep render/flow loop running continuously during out().
+      isSceneInteractive = false;
+      isSceneRunning = true;
+      stageEl.style.pointerEvents = 'none';
+      sceneHandle?.setSceneInteractive(false);
+      sceneHandle?.setSceneRunning(true);
+
+      const hasOpen = sceneHandle?.hasOpenSelection() ?? false;
+      const closeDur = hasOpen ? pCfg.closeBeforeExitMaxSec : 0;
+      const accelDur = sceneHandle
+        ? hasOpen
+          ? sceneHandle.estimateExitAccelerationDuration()
+          : sceneHandle.startExitAcceleration(fast)
+        : fast
+          ? 0.25
+          : pCfg.outAccelDurationSec;
+      const totalDur = closeDur + accelDur;
+
+      const tl = gsap.timeline();
+
+      if (hasOpen) {
+        tl.call(
+          () => {
+            sceneHandle?.beginParallelCloseToShelf(pCfg.closeBeforeExitMaxSec);
+          },
+          undefined,
+          0,
+        );
+        tl.call(
+          () => {
+            pendingScenePhase = 'exiting';
+            sceneHandle?.startExitAcceleration(fast);
+          },
+          undefined,
+          closeDur,
+        );
+      } else {
+        pendingScenePhase = 'exiting';
+      }
+
+      tl.to(
+        [heading, hintEl, footerContainer],
+        {
+          opacity: 0,
+          duration: Math.min(fast ? 0.28 : pCfg.headingOutDuration, Math.max(0.2, accelDur * 0.65)),
+          ease: pCfg.outEase,
+        },
+        closeDur,
+      );
+
+      if (tl.duration() < totalDur) {
+        tl.to({}, { duration: totalDur - tl.duration() }, tl.duration());
+      }
+
+      return tl;
+    },
+
+    onActive(): void {
+      isSceneRunning = true;
+      isSceneInteractive = true;
+      pendingScenePhase = 'normal';
+      stageEl.style.pointerEvents = '';
+      loadScene();
+      sceneHandle?.setSceneRunning(true);
+      sceneHandle?.setSceneInteractive(true);
+    },
+
+    onInactive(): void {
+      isSceneRunning = false;
+      isSceneInteractive = false;
+      pendingScenePhase = 'idle';
+      sceneHandle?.setSceneInteractive(false);
+      sceneHandle?.setSceneRunning(false);
+      sceneHandle?.resetToShelfImmediate();
+      clearSceneInlineMotion();
+    },
+
+    isLoopRunning(): boolean {
+      return sceneHandle?.isLoopRunning() ?? false;
+    },
+
+    onResize(): void {
+      sceneHandle?.resize();
+    },
+  };
+
   return () => {
     isCleanedUp = true;
     activeResizeSync = null;
+    activeDesktopSceneDef = null;
     sceneTween?.kill();
     sceneTween = null;
     window.removeEventListener('scroll', handleLazyScrollArm);
     lazyObserver.disconnect();
-    revealHandle.destroy();
+    revealHandle?.destroy();
+    revealHandle = null;
     liveRegion.cleanup();
     sceneHandle?.destroy();
     sceneHandle = null;
@@ -1503,6 +1750,10 @@ export function syncViewportMode(): void {
   activeResizeSync?.();
 }
 
+export function getSceneDefinition(): SceneDefinition | null {
+  return activeDesktopSceneDef;
+}
+
 export function init(): void {
   sectionEl = document.getElementById('projects');
   if (!sectionEl) return;
@@ -1536,6 +1787,7 @@ export function destroy(): void {
   mm?.revert();
   mm = null;
   activeResizeSync = null;
+  activeDesktopSceneDef = null;
   scatterCallback = null;
   if (sectionEl) {
     sectionEl.classList.remove('projects--static', 'projects--3d', 'projects--mobile');

@@ -2,6 +2,8 @@ import gsap from 'gsap';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
+import * as pixelEngine from '../engine/pixelEngine';
+import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import { prefersReducedMotion } from '../utils/reducedMotion';
 import {
   createWordSpeechController,
@@ -22,13 +24,35 @@ let currentDissolveProgress = 0;
 let currentFaceProgress = 0;
 let replayRestCall: gsap.core.Tween | null = null;
 
+// Scene-mode isolated state (unused when flag is off)
+let isSceneMode = false;
+let isSceneActive = false;
+let hasSpokenInScene = false;
+let speechTriggeredThisSceneIn = false;
+let awaitingOriginForSceneSpeech = false;
+let hasSpeechOrigin = false;
+let sceneHintTween: gsap.core.Tween | null = null;
+
+const SCENE_NAV_KEYS = new Set([
+  'ArrowDown',
+  'ArrowUp',
+  'PageDown',
+  'PageUp',
+  'Home',
+  'End',
+  'Tab',
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+]);
+
 let speakHandler: ((burst: SpokenWordBurst) => void) | null = null;
 let clearHandler: (() => void) | null = null;
 let cachedOriginX = 0;
 let cachedOriginY = 0;
 
-let handleHeroPointerDown: (() => void) | null = null;
-let handleSkipKeyDown: (() => void) | null = null;
+let handleSkipKeyDown: ((event: KeyboardEvent) => void) | null = null;
 
 function cancelPendingReplay(): void {
   replayRestCall?.kill();
@@ -83,7 +107,30 @@ export function onWordSpeak(
 export function setSpeechOrigin(x: number, y: number): void {
   cachedOriginX = x;
   cachedOriginY = y;
+  hasSpeechOrigin = x > 0 || y > 0;
   speech?.setOrigin(x, y);
+  if (isSceneMode && awaitingOriginForSceneSpeech && hasSpeechOrigin) {
+    tryTriggerSceneSpeech();
+  }
+}
+
+function killSceneHintTween(): void {
+  sceneHintTween?.kill();
+  sceneHintTween = null;
+}
+
+function tryTriggerSceneSpeech(): void {
+  if (!isSceneMode || !speech || speechTriggeredThisSceneIn) return;
+  if (pixelEngine.getProgress() < CONFIG.scenes.hero.speechStartProgress) return;
+  if (!hasSpeechOrigin) {
+    awaitingOriginForSceneSpeech = true;
+    return;
+  }
+  awaitingOriginForSceneSpeech = false;
+  speechTriggeredThisSceneIn = true;
+  const mode: SpeechMode = hasSpokenInScene ? 'replay' : 'initial';
+  hasSpokenInScene = true;
+  speech.start(mode, 0);
 }
 
 export function setFaceProgress(faceProgress: number): void {
@@ -160,6 +207,23 @@ export function init(): void {
       return CONFIG.colors.textPrimary;
     },
     onAllWordsSettled: () => {
+      if (isSceneMode) {
+        if (scrollHintEl && (isSceneActive || speechTriggeredThisSceneIn)) {
+          killSceneHintTween();
+          sceneHintTween = gsap.to(scrollHintEl, {
+            opacity: 1,
+            duration: CONFIG.scenes.hero.hintFadeDuration,
+            ease: CONFIG.scenes.hero.inEase,
+            onComplete: () => {
+              sceneHintTween = null;
+              if (scrollHintEl) {
+                gsap.set(scrollHintEl, { clearProps: 'opacity,visibility,transform' });
+              }
+            },
+          });
+        }
+        return;
+      }
       if (scrollHintEl && currentDissolveProgress <= 0.02) {
         scrollHintEl.style.opacity = '1';
       }
@@ -193,20 +257,175 @@ export function init(): void {
   scrollHintEl.append(dot, hintText);
   sectionEl.replaceChildren(container, scrollHintEl);
 
-  handleHeroPointerDown = (): void => {
-    if (speech?.isActive()) {
-      completeSpeechImmediately();
-    }
-  };
-  sectionEl.addEventListener('pointerdown', handleHeroPointerDown);
-
-  handleSkipKeyDown = (): void => {
+  handleSkipKeyDown = (event: KeyboardEvent): void => {
     if (document.documentElement.classList.contains('is-modal-open')) return;
+    if (isSceneMode && (!isSceneActive || SCENE_NAV_KEYS.has(event.key))) return;
     if (speech?.isActive()) {
       completeSpeechImmediately();
     }
   };
   window.addEventListener('keydown', handleSkipKeyDown);
+}
+
+function clearInlineMotion(el: HTMLElement | null): void {
+  if (!el) return;
+  gsap.set(el, { clearProps: 'opacity,visibility,transform' });
+}
+
+export function getSceneDefinition(): SceneDefinition | null {
+  if (!sectionEl) return null;
+  const el = sectionEl;
+
+  return {
+    id: 'hero',
+    hash: '',
+    label: CONTENT.scenes.labels.hero,
+    el,
+    headingSelector: '#hero-heading',
+    hasPortrait: true,
+
+    mount(): void {
+      isSceneMode = true;
+      isSceneActive = false;
+      hasSpokenInScene = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelPendingReplay();
+      killSceneHintTween();
+      if (sectionEl) sectionEl.style.pointerEvents = '';
+      clearInlineMotion(copyEl);
+      clearInlineMotion(scrollHintEl);
+    },
+
+    unmount(): void {
+      isSceneMode = false;
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      killSceneHintTween();
+      if (sectionEl) sectionEl.style.pointerEvents = '';
+      clearInlineMotion(copyEl);
+      clearInlineMotion(scrollHintEl);
+    },
+
+    in(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.hero;
+      killSceneHintTween();
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      clearInlineMotion(copyEl);
+
+      if (ctx.instant) {
+        pixelEngine.setProgress(1);
+        speech?.skipImmediately();
+        hasSpokenInScene = true;
+        speechTriggeredThisSceneIn = true;
+        clearInlineMotion(scrollHintEl);
+        return gsap.timeline();
+      }
+
+      speech?.resetUnspoken();
+      if (scrollHintEl) {
+        scrollHintEl.style.opacity = '0';
+      }
+
+      const remainingAssemble = cfg.assembleDuration * Math.max(0, 1 - pixelEngine.getProgress());
+      void pixelEngine.assemble({ duration: cfg.assembleDuration });
+
+      const tl = gsap.timeline({
+        onUpdate: () => {
+          tryTriggerSceneSpeech();
+        },
+        onComplete: () => {
+          tryTriggerSceneSpeech();
+          clearInlineMotion(copyEl);
+        },
+      });
+
+      // Hold until portrait assemble completes from the current p (in() starts after out + gap in Round G).
+      const minInDur = ctx.fastInterrupt
+        ? Math.max(0.35, remainingAssemble + 0.05)
+        : (ctx.inDuration ?? CONFIG.scenes.timing.in);
+      const holdDur = Math.max(minInDur, remainingAssemble + 0.05);
+      tl.to({}, { duration: holdDur }, 0);
+
+      return tl;
+    },
+
+    out(ctx: SceneTransitionContext): gsap.core.Timeline {
+      const cfg = CONFIG.scenes.hero;
+      const baseOutDur = ctx.outDuration ?? CONFIG.scenes.timing.out;
+      const curP = pixelEngine.getProgress();
+      const outDur = ctx.fastInterrupt
+        ? Math.max(0.28, Math.min(baseOutDur, 0.26 + curP * 0.34))
+        : baseOutDur;
+      const disperseDur = ctx.fastInterrupt ? cfg.disperseDuration * 0.65 : cfg.disperseDuration;
+      const textDur = ctx.fastInterrupt ? Math.min(0.28, outDur) : Math.min(cfg.outTextDuration, outDur);
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      killSceneHintTween();
+
+      speech?.cancel(textDur);
+      void pixelEngine.disperse({ duration: disperseDur });
+
+      const tl = gsap.timeline({
+        onComplete: () => {
+          speech?.resetUnspoken();
+        },
+      });
+
+      if (copyEl) {
+        tl.to(
+          copyEl,
+          {
+            y: -cfg.outLiftY * ctx.direction,
+            opacity: 0,
+            duration: textDur,
+            ease: cfg.outEase,
+          },
+          0,
+        );
+      }
+
+      if (scrollHintEl) {
+        tl.to(
+          scrollHintEl,
+          {
+            opacity: 0,
+            duration: Math.min(0.25, textDur),
+            ease: cfg.outEase,
+          },
+          0,
+        );
+      }
+
+      if (tl.duration() < outDur) {
+        tl.to({}, { duration: outDur - tl.duration() }, tl.duration());
+      }
+
+      return tl;
+    },
+
+    onActive(): void {
+      isSceneActive = true;
+      tryTriggerSceneSpeech();
+      if (speech?.isCompleted()) {
+        clearInlineMotion(scrollHintEl);
+      }
+    },
+
+    onInactive(): void {
+      isSceneActive = false;
+      speechTriggeredThisSceneIn = false;
+      awaitingOriginForSceneSpeech = false;
+      cancelPendingReplay();
+      killSceneHintTween();
+      speech?.resetUnspoken();
+      clearInlineMotion(copyEl);
+      clearInlineMotion(scrollHintEl);
+    },
+  };
 }
 
 /**
@@ -256,12 +475,16 @@ export function update(progress: number): void {
 
 export function destroy(): void {
   cancelPendingReplay();
+  killSceneHintTween();
   speech?.destroy();
   speech = null;
+  isSceneMode = false;
+  isSceneActive = false;
+  hasSpokenInScene = false;
+  speechTriggeredThisSceneIn = false;
+  awaitingOriginForSceneSpeech = false;
+  hasSpeechOrigin = false;
 
-  if (sectionEl && handleHeroPointerDown) {
-    sectionEl.removeEventListener('pointerdown', handleHeroPointerDown);
-  }
   if (handleSkipKeyDown) {
     window.removeEventListener('keydown', handleSkipKeyDown);
   }
@@ -275,7 +498,6 @@ export function destroy(): void {
   scrollHintEl = null;
   speakHandler = null;
   clearHandler = null;
-  handleHeroPointerDown = null;
   handleSkipKeyDown = null;
   needsReplay = false;
 }

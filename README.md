@@ -24,6 +24,19 @@ npm run preview        # serves dist/ locally
 
 *(On Windows PowerShell, use `npm.cmd` if script execution policy blocks `npm.ps1`.)*
 
+### URL Parameters
+
+By default, desktop fine-pointer viewports (`>= 768px`, `(hover: hover) and (pointer: fine)`, no `prefers-reduced-motion`) launch in **Scene Mode** (controlled full-viewport section transitions + timed `PixelField` assemble/disperse). Mobile, touch devices, and reduced-motion users automatically stay on native scroll.
+
+| Parameter | Effect |
+|---|---|
+| `?scroll=1` | Forces the standard native-scroll experience (disables Scene Mode), overriding `CONFIG.scenes.enabled`. |
+| `?scenes=0` | Alias that also forces Scene Mode off (native scroll). |
+| `?scenes=1` | Explicitly forces Scene Mode on (still subject to desktop/pointer/reduced-motion eligibility). |
+| `?debug=1` | Shows a compact fixed bottom-left debug HUD (scene mode state/reason, active scene id, transition state, queued scene, portrait progress `p`, last transition timing, running loops, live FPS). Combine as `?debug=1` or `?scroll=1&debug=1`. Zero overhead when omitted. |
+
+See `docs/SCENES.md` for architecture, timing tables, input rules, `PixelField` API, and tuning knobs.
+
 ---
 
 ## Editing Content, Config & Assets

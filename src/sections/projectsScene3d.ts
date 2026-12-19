@@ -50,6 +50,19 @@ export interface Projects3DCallbacks {
 
 export interface Projects3DHandle {
   setRevealProgress: (progress: number) => void;
+  setSceneMode: (enabled: boolean) => void;
+  setSceneRunning: (running: boolean) => void;
+  setSceneInteractive: (interactive: boolean) => void;
+  isLoopRunning: () => boolean;
+  prepareEmptyEntrance: () => void;
+  startEntranceFlow: () => void;
+  finishEntranceImmediate: () => void;
+  hasOpenSelection: () => boolean;
+  beginParallelCloseToShelf: (maxCloseSec: number) => void;
+  estimateExitAccelerationDuration: () => number;
+  startExitAcceleration: (fastInterrupt?: boolean) => number;
+  resetToShelfImmediate: () => void;
+  getBoxCount: () => number;
   resize: () => void;
   destroy: () => void;
 }
@@ -1395,12 +1408,43 @@ export function mountProjects3DScene(
   let backCanvasDirty = true;
   let canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
+  // Scene-mode isolated controls (inactive in legacy scroll mode)
+  let isSceneMode = false;
+  let isSceneRunning = true;
+  let isSceneInteractive = true;
+  let activeCardReturnOverrideSec: number | null = null;
+  type SceneMotionMode = 'normal' | 'empty' | 'entering' | 'exiting';
+  let sceneMotionMode: SceneMotionMode = 'normal';
+
+  // G3 entrance kinematics: rigid train spawning one-by-one from right fade zone & decelerating into exact rowSpacing
+  let enterElapsedSec = 0;
+  let enterDurationSec = CONFIG.scenes.projects.inDecelDurationSec;
+  let enterTotalDistWorld = 0;
+  let enterStartSpeedWorld = 0;
+  let enterBaseSpeedWorld = 0;
+  let enterRightSpawnX = 0;
+  const enterEndX = new Float32Array(boxes.length);
+  const enterSpawnedAtSec = new Float32Array(boxes.length).fill(-1);
+
+  // G3 exit kinematics: accelerating left without wrapping until every box clears left edge (<= 1.4s)
+  let exitElapsedSec = 0;
+  let exitAccelDurSec: number = CONFIG.scenes.projects.outAccelDurationSec;
+  let exitCapDurSec: number = CONFIG.scenes.projects.outAccelCapSec;
+  let exitBaseSpeedWorld = 0;
+  let exitEndSpeedWorld = 0;
+  let exitLeftClearX = 0;
+  const exitStartX = new Float32Array(boxes.length);
+  const exitStartOpacity = new Float32Array(boxes.length).fill(1);
+  let lastExitTraveledWorld = 0;
+
   // Dynamic responsive layout metrics
   let dynamicRowBaseY: number = cfg.rowBaseY;
   let dynamicReadScale = 1.35;
   let selectedReadingBoxX = 0;
   let selectedReadingBoxRotY = 0;
   let stageWidthPx = 1280;
+  let lastLayoutW = 0;
+  let lastLayoutH = 0;
 
   let stateTimerId: number | null = null;
   const activeFlights: ActiveFlight[] = [];
@@ -1528,9 +1572,18 @@ export function mountProjects3DScene(
   }
 
   function syncControlsAndA11y(): void {
-    const interactive = revealProgress >= cfg.revealInteractiveThreshold;
-    const showArrows = canFlow && (state === 'shelf' || state === 'deselecting') && selectedIndex === null;
-    const showBack = state !== 'shelf' && (selectedIndex !== null || readingCard !== null);
+    const interactive =
+      revealProgress >= cfg.revealInteractiveThreshold &&
+      (!isSceneMode || (isSceneInteractive && sceneMotionMode === 'normal'));
+    const showArrows =
+      canFlow &&
+      (state === 'shelf' || state === 'deselecting') &&
+      selectedIndex === null &&
+      (!isSceneMode || sceneMotionMode === 'normal');
+    const showBack =
+      state !== 'shelf' &&
+      (selectedIndex !== null || readingCard !== null) &&
+      (!isSceneMode || isSceneInteractive);
 
     backBtn.classList.toggle('shelf-back-btn--visible', showBack);
     backBtn.disabled = !showBack;
@@ -1546,7 +1599,7 @@ export function mountProjects3DScene(
 
     boxA11yBtns.forEach((btn, i) => {
       const isSelected = selectedIndex === i && state !== 'shelf';
-      const canOpen = (state === 'shelf' || state === 'selected') && interactive;
+      const canOpen = state === 'shelf' && interactive;
       btn.setAttribute('aria-expanded', isSelected ? 'true' : 'false');
       btn.disabled = !canOpen;
       btn.tabIndex = canOpen ? 0 : -1;
@@ -1601,6 +1654,8 @@ export function mountProjects3DScene(
     const h = stageEl.clientHeight || cfg.stageMinHeightPx;
     if (w <= 0 || h <= 0) return;
 
+    lastLayoutW = w;
+    lastLayoutH = h;
     stageWidthPx = w;
     backRenderer.setSize(w, h, false);
     frontRenderer.setSize(w, h, false);
@@ -2070,12 +2125,14 @@ export function mountProjects3DScene(
     const qStart = card.root.quaternion.clone();
     const sStart = card.root.scale.x;
 
-    const settleFrac = clamp(cfg.returnSettleSec / cfg.returnDurationSec, 0.12, 0.2);
+    const effectiveReturnDur = activeCardReturnOverrideSec ?? cfg.returnDurationSec;
+    activeCardReturnOverrideSec = null;
+    const settleFrac = clamp(cfg.returnSettleSec / effectiveReturnDur, 0.12, 0.2);
     const travelFrac = 1 - settleFrac;
 
     startFlight(
       card,
-      cfg.returnDurationSec,
+      effectiveReturnDur,
       (t) => {
         const sSlot = getBoxSlotWorldTransform(
           homeBox,
@@ -2440,15 +2497,14 @@ export function mountProjects3DScene(
       }
     }
 
-    // 3. Boxes (shelf: any box; selected/reading: clicking ANOTHER blurred box switches to it!)
-    if (state === 'shelf' || state === 'selected' || state === 'reading') {
+    // 3. Boxes (only selectable on the shelf; once a box is selected or a card is open,
+    // clicking anywhere outside the active card/folders — including on blurred background boxes —
+    // counts as background and steps back without switching to another box.)
+    if (state === 'shelf') {
       backScene.updateMatrixWorld(true);
       const h = raycastList(clientX, clientY, allBoxHitMeshes);
       if (h && typeof h.object.userData.boxIndex === 'number') {
-        const idx = h.object.userData.boxIndex as number;
-        if (state === 'shelf' || idx !== selectedIndex) {
-          return { type: 'box', boxIndex: idx };
-        }
+        return { type: 'box', boxIndex: h.object.userData.boxIndex as number };
       }
     }
 
@@ -2487,6 +2543,7 @@ export function mountProjects3DScene(
 
   // Pointer & drag interaction on frontCanvas ONLY (S2.4: pointer events only on front canvas)
   const handlePointerDown = (ev: PointerEvent): void => {
+    if (isSceneMode && !isSceneInteractive) return;
     if (ev.button !== 0 && ev.pointerType === 'mouse') return;
     if (revealProgress < cfg.revealInteractiveThreshold) return;
 
@@ -2511,6 +2568,7 @@ export function mountProjects3DScene(
   };
 
   const handlePointerMove = (ev: PointerEvent): void => {
+    if (isSceneMode && !isSceneInteractive) return;
     const r = frontCanvas.getBoundingClientRect();
     if (r.width > 0 && r.height > 0) {
       ptrNorm.x = clamp(((ev.clientX - r.left) / r.width) * 2 - 1, -1, 1);
@@ -2684,9 +2742,10 @@ export function mountProjects3DScene(
 
   const handleKeyDown = (ev: KeyboardEvent): void => {
     if (document.documentElement.classList.contains('is-modal-open')) return;
+    if (isSceneMode && !isSceneInteractive) return;
     const target = ev.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-    if (!isNearViewport || revealProgress < cfg.revealInteractiveThreshold) return;
+    if ((!isSceneMode && !isNearViewport) || revealProgress < cfg.revealInteractiveThreshold) return;
 
     if (ev.key === 'Escape') {
       if (state !== 'shelf' && state !== 'deselecting') {
@@ -2781,6 +2840,7 @@ export function mountProjects3DScene(
   const leaveSectionTarget = stageEl.parentElement ?? stageEl;
   const leaveObserver = new IntersectionObserver(
     (entries) => {
+      if (isSceneMode) return;
       const entry = entries[0];
       if (!entry) return;
       const ratio = entry.isIntersecting ? entry.intersectionRatio : 0;
@@ -2796,6 +2856,7 @@ export function mountProjects3DScene(
   leaveObserver.observe(leaveSectionTarget);
 
   const handleWindowScrollLeaveCheck = (): void => {
+    if (isSceneMode) return;
     if (state === 'shelf' || state === 'deselecting') return;
     const rect = leaveSectionTarget.getBoundingClientRect();
     if (rect.height <= 0) return;
@@ -2826,7 +2887,7 @@ export function mountProjects3DScene(
     const clamped = clamp(nextOp, 0, 1);
     if (Math.abs(clamped - box.lastAppliedOpacity) < 0.004) return;
     box.lastAppliedOpacity = clamped;
-    const isOpaque = clamped >= 0.99;
+    const isOpaque = !isSceneMode && clamped >= 0.99;
     for (let i = 0; i < box.wallMaterials.length; i++) {
       const m = box.wallMaterials[i]!;
       m.transparent = !isOpaque;
@@ -2837,8 +2898,12 @@ export function mountProjects3DScene(
 
   let shadowFrameCounter = 0;
   let lastShadowState: SceneState | null = null;
+  let lastRenderedFrameId = -1;
 
   function renderBothCanvases(): void {
+    const frameId = gsap.ticker.frame;
+    if (isSceneMode && frameId === lastRenderedFrameId) return;
+    lastRenderedFrameId = frameId;
     const isBackFrozen = selectedIndex !== null && state !== 'shelf' && state !== 'deselecting';
 
     // 1. Back canvas: non-selected boxes (cached on GPU once frozen & blurred during selection/reading!)
@@ -2891,11 +2956,101 @@ export function mountProjects3DScene(
     frontRenderer.render(frontScene, camera);
   }
 
+  function computeRestingFlowOffset(): number {
+    if (!canFlow || loopLength <= 0 || boxes.length === 0) return 0;
+    return wrapFlowOffset(-((boxes.length - 1) * 0.5) * rowSpacing);
+  }
+
+  function evalExitDistanceWorld(tSec: number, vBase: number, vEnd: number, tAccel: number): number {
+    const t = Math.max(0, tSec);
+    const ta = Math.max(0.05, tAccel);
+    if (t <= ta) {
+      const u = t / ta;
+      // Integral of vBase + (vEnd - vBase) * u^3 over [0, t]
+      return vBase * t + (vEnd - vBase) * ta * 0.25 * u * u * u * u;
+    }
+    const dAtTa = vBase * ta + (vEnd - vBase) * ta * 0.25;
+    return dAtTa + vEnd * (t - ta);
+  }
+
+  function solveExitTimeSec(distWorld: number, vBase: number, vEnd: number, tAccel: number, capSec: number): number {
+    if (distWorld <= 0.001) return 0.12;
+    const ta = Math.max(0.05, tAccel);
+    const dAtTa = evalExitDistanceWorld(ta, vBase, vEnd, ta);
+    if (distWorld <= dAtTa) {
+      let lo = 0;
+      let hi = ta;
+      for (let iter = 0; iter < 14; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (evalExitDistanceWorld(mid, vBase, vEnd, ta) < distWorld) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return Math.min(capSec, Math.max(0.25, hi));
+    }
+    const extra = (distWorld - dAtTa) / Math.max(0.1, vEnd);
+    return Math.min(capSec, ta + extra);
+  }
+
+  function renderEmptyStageImmediate(): void {
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const box = boxes[bi]!;
+      box.root.visible = false;
+      box.opacity = 0;
+      setBoxOpacity(box, 0);
+    }
+    backRenderer.setClearColor(0x000000, 0);
+    backRenderer.clear(true, true, false);
+    frontRenderer.setClearColor(0x000000, 0);
+    frontRenderer.clear(true, true, false);
+    frontCanvasWasCleared = true;
+    backCanvasDirty = false;
+  }
+
+  function applyRestingShelfRender(): void {
+    const hasOpenBox = selectedIndex !== null && state !== 'shelf' && state !== 'deselecting';
+    for (let bi = 0; bi < boxes.length; bi++) {
+      const box = boxes[bi]!;
+      if (hasOpenBox && selectedIndex === box.index) continue;
+      box.root.visible = true;
+      const rowX = getBoxWrappedX(box.index);
+      const d = rowSpacing > 0 ? rowX / rowSpacing : 0;
+      const absD = Math.abs(d);
+      const falloff = clamp(absD / 1.5, 0, 1);
+
+      box.root.position.set(
+        rowX,
+        dynamicRowBaseY,
+        -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep,
+      );
+      box.root.rotation.set(0.08, clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp), 0);
+      box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff));
+
+      let wrapOp = 1;
+      if (canFlow && loopLength > 0) {
+        const edgeRatio = Math.abs(rowX) / (loopLength * 0.5);
+        if (edgeRatio > 0.92) {
+          wrapOp = clamp((1 - edgeRatio) / 0.08, 0, 1);
+        }
+      }
+      box.opacity = wrapOp;
+      setBoxOpacity(box, box.opacity);
+    }
+    backCanvasDirty = true;
+    renderBothCanvases();
+  }
+
   // Single frame-rate independent update & render tick on shared gsap.ticker (ZERO per-frame allocations)
   const tickScene = (_time: number, deltaMs: number): void => {
     if (isDestroyed || isTabHidden) return;
     const hasPendingTransition = state !== 'shelf' || activeFlights.length > 0;
-    if (!isNearViewport && !hasPendingTransition) return;
+    if (isSceneMode) {
+      if (!isSceneRunning && !hasPendingTransition) return;
+    } else if (!isNearViewport && !hasPendingTransition) {
+      return;
+    }
 
     const dt = Math.min(0.05, Math.max(0.001, deltaMs * 0.001));
     elapsedSec += dt;
@@ -2913,12 +3068,144 @@ export function mountProjects3DScene(
       }
     }
 
+    // Scene mode G3: EMPTY phase (first 0.4s of projects.in(), heading & hint fade in with zero boxes visible)
+    if (isSceneMode && sceneMotionMode === 'empty') {
+      return;
+    }
+
+    // Scene mode G3: ENTERING phase (boxes spawn one-by-one from right fade zone & decelerate smoothly into exact rowSpacing)
+    if (isSceneMode && sceneMotionMode === 'entering') {
+      const pCfg = CONFIG.scenes.projects;
+      enterElapsedSec = Math.min(enterDurationSec, enterElapsedSec + dt);
+      const u = clamp(enterElapsedSec / Math.max(0.05, enterDurationSec), 0, 1);
+      const oneMinusU = 1 - u;
+      // Analytical integral of vBase + (vStart - vBase) * (1 - easeOutCubic(u)) = (1 - u)^3
+      const traveled =
+        enterBaseSpeedWorld * enterElapsedSec +
+        (enterStartSpeedWorld - enterBaseSpeedWorld) *
+          (enterDurationSec * 0.25) *
+          (1 - oneMinusU * oneMinusU * oneMinusU * oneMinusU);
+      const remainingOffset = Math.max(0, enterTotalDistWorld - traveled);
+
+      // Keep flowOffset synced to live train displacement for diagnostic consistency
+      flowOffset = wrapFlowOffset(computeRestingFlowOffset() + remainingOffset);
+
+      for (let bi = 0; bi < boxes.length; bi++) {
+        const box = boxes[bi]!;
+        const x = (enterEndX[bi] ?? 0) + remainingOffset;
+        if (x > enterRightSpawnX + 0.04) {
+          box.root.visible = false;
+          box.opacity = 0;
+          setBoxOpacity(box, 0);
+          continue;
+        }
+
+        if ((enterSpawnedAtSec[bi] ?? -1) < 0) {
+          enterSpawnedAtSec[bi] = enterElapsedSec;
+        }
+        const age = Math.max(0, enterElapsedSec - (enterSpawnedAtSec[bi] ?? 0));
+        const spawnT = clamp(age / Math.max(0.05, pCfg.spawnFadeSec), 0, 1);
+        const spawnEased = easeOutCubic(spawnT);
+        const spawnScale = lerp(pCfg.spawnScaleFrom, 1, spawnEased);
+
+        const d = rowSpacing > 0 ? x / rowSpacing : 0;
+        const absD = Math.abs(d);
+        const falloff = clamp(absD / 1.5, 0, 1);
+        const bob = Math.sin(elapsedSec * 0.72 + box.phase) * cfg.idleBobAmp;
+
+        box.root.visible = true;
+        box.root.position.set(
+          x,
+          dynamicRowBaseY + bob,
+          -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep,
+        );
+        box.root.rotation.set(
+          0.08 + Math.sin(elapsedSec * 0.58 + box.phase) * 0.015,
+          clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp),
+          0,
+        );
+        box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff) * spawnScale);
+        box.opacity = spawnEased;
+        setBoxOpacity(box, box.opacity);
+      }
+
+      backCanvasDirty = true;
+      renderBothCanvases();
+
+      // Seamless C1 handoff to normal infinite loop once all boxes have spawned & decelerated to vBase
+      if (enterElapsedSec >= enterDurationSec - 0.001) {
+        flowOffset = computeRestingFlowOffset();
+        flowFactor = 1;
+        sceneMotionMode = 'normal';
+        syncControlsAndA11y();
+      }
+      return;
+    }
+
+    // Scene mode G3: EXITING phase (accelerates all boxes to the left with NO wrapping until every box clears left edge)
+    if (isSceneMode && sceneMotionMode === 'exiting') {
+      exitElapsedSec = Math.min(exitCapDurSec, exitElapsedSec + dt);
+      const traveled = evalExitDistanceWorld(
+        exitElapsedSec,
+        exitBaseSpeedWorld,
+        exitEndSpeedWorld,
+        exitAccelDurSec,
+      );
+      const stepWorld = traveled - lastExitTraveledWorld;
+      lastExitTraveledWorld = traveled;
+      flowOffset = wrapFlowOffset(flowOffset - stepWorld);
+
+      for (let bi = 0; bi < boxes.length; bi++) {
+        const box = boxes[bi]!;
+        const x = (exitStartX[bi] ?? 0) - traveled;
+        if (x < exitLeftClearX) {
+          box.root.visible = false;
+          box.opacity = 0;
+          setBoxOpacity(box, 0);
+          continue;
+        }
+
+        const d = rowSpacing > 0 ? x / rowSpacing : 0;
+        const absD = Math.abs(d);
+        const falloff = clamp(absD / 1.5, 0, 1);
+        const bob = Math.sin(elapsedSec * 0.72 + box.phase) * cfg.idleBobAmp;
+
+        // Smooth fade right as box passes the left edge
+        const fadeStart = -(visibleWidthAtBoxDepth * 0.48);
+        let edgeOp = 1;
+        if (x < fadeStart) {
+          edgeOp = clamp((x - exitLeftClearX) / Math.max(0.2, fadeStart - exitLeftClearX), 0, 1);
+        }
+
+        const op = edgeOp * (exitStartOpacity[bi] ?? 1);
+        box.root.visible = op > 0.01;
+        box.root.position.set(
+          x,
+          dynamicRowBaseY + bob,
+          -Math.min(cfg.sideDepthMax, absD) * cfg.sideDepthPerStep,
+        );
+        box.root.rotation.set(
+          0.08 + Math.sin(elapsedSec * 0.58 + box.phase) * 0.015,
+          clamp(-d * cfg.sideYawFactor, -cfg.sideYawClamp, cfg.sideYawClamp),
+          0,
+        );
+        box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff));
+        box.opacity = op;
+        setBoxOpacity(box, box.opacity);
+      }
+
+      backCanvasDirty = true;
+      renderBothCanvases();
+      return;
+    }
+
     // Update continuous horizontal flow (right-to-left at ~35px/s on screen, seamless loop)
     // Pauses smoothly only when hovering a box (not empty section space), dragging, touching, or focused.
     let rowDeltaOffset = 0;
     if (canFlow) {
       const shouldPauseFlow =
         state !== 'shelf' ||
+        (isSceneMode && !isSceneRunning) ||
         hoveredBoxIndex !== -1 ||
         isTouchingStage ||
         isFocusInStage ||
@@ -2969,6 +3256,7 @@ export function mountProjects3DScene(
     // Update every category box & its in-box folders
     for (let bi = 0; bi < boxes.length; bi++) {
       const box = boxes[bi]!;
+      box.root.visible = true;
       const isSel = selectedIndex === box.index && hasOpenBox;
       const rowX = getBoxWrappedX(box.index);
       const d = rowSpacing > 0 ? rowX / rowSpacing : 0;
@@ -2976,11 +3264,9 @@ export function mountProjects3DScene(
       const falloff = clamp(absD / 1.5, 0, 1);
 
       const parallaxDelay = Math.min(0.2, absD * 0.07);
-      const localRev = clamp(
-        (revealProgress - parallaxDelay) / Math.max(0.2, 1 - parallaxDelay),
-        0,
-        1,
-      );
+      const localRev = isSceneMode
+        ? 1
+        : clamp((revealProgress - parallaxDelay) / Math.max(0.2, 1 - parallaxDelay), 0, 1);
       const revEased = easeOutCubic(localRev);
       const revealOffsetY = -(1 - revEased) * cfg.revealTravelY;
 
@@ -3002,8 +3288,7 @@ export function mountProjects3DScene(
         box.root.rotation.y += (ry - box.root.rotation.y) * kSelect;
         box.root.scale.setScalar(box.root.scale.x + (ts - box.root.scale.x) * kSelect);
 
-        const targetOp = 1;
-        box.opacity += (targetOp - box.opacity) * kSelect;
+        box.opacity += (1 - box.opacity) * kSelect;
         setBoxOpacity(box, box.opacity);
       } else if (!hasOpenBox) {
         // Non-selected boxes keep their exact flowing row positions (and stay stationary while another box is selected)
@@ -3038,7 +3323,7 @@ export function mountProjects3DScene(
           }
         }
         box.opacity = wrapOp;
-        setBoxOpacity(box, wrapOp);
+        setBoxOpacity(box, box.opacity);
       }
 
       const desiredLid = isSel
@@ -3173,11 +3458,14 @@ export function mountProjects3DScene(
     getSelectedIndex: () => selectedIndex,
     getFlowState: () => ({
       canFlow,
+      motionMode: sceneMotionMode,
       flowOffset: Number(flowOffset.toFixed(4)),
       flowFactor: Number(flowFactor.toFixed(3)),
       loopLength: Number(loopLength.toFixed(3)),
       spacing: Number(rowSpacing.toFixed(3)),
       visibleWidth: Number(visibleWidthAtBoxDepth.toFixed(3)),
+      visibleBoxCount: boxes.filter((b) => b.root.visible && b.opacity > 0.02).length,
+      boxWorldXs: boxes.map((b) => Number(b.root.position.x.toFixed(3))),
       hoveredBoxIndex,
       blurred: backCanvas.classList.contains('projects-3d-canvas--blurred'),
     }),
@@ -3328,6 +3616,268 @@ export function mountProjects3DScene(
   };
   Reflect.set(stageEl, '__projects3d', debugHandle);
 
+  function ensureSceneLayoutCurrent(): void {
+    const curW = stageEl.clientWidth;
+    const curH = stageEl.clientHeight;
+    if (curW > 0 && curH > 0 && (curW !== lastLayoutW || curH !== lastLayoutH)) {
+      computeCameraAndLayout();
+    }
+  }
+
+  function prepareEmptyEntrance(): void {
+    ensureSceneLayoutCurrent();
+    resetToShelfImmediate();
+    sceneMotionMode = 'empty';
+    isSceneInteractive = false;
+    isSceneRunning = true;
+    syncControlsAndA11y();
+    renderEmptyStageImmediate();
+  }
+
+  function startEntranceFlow(): void {
+    ensureSceneLayoutCurrent();
+    const pCfg = CONFIG.scenes.projects;
+    const worldPerPx = visibleWidthAtBoxDepth / Math.max(1, stageWidthPx);
+    const halfVis = visibleWidthAtBoxDepth * 0.5;
+    const n = boxes.length;
+
+    enterElapsedSec = 0;
+    enterDurationSec = pCfg.inDecelDurationSec;
+    enterBaseSpeedWorld = cfg.flowSpeedPxPerSec * worldPerPx;
+    enterRightSpawnX = halfVis + BW * 0.35;
+
+    for (let i = 0; i < n; i++) {
+      enterEndX[i] = (i - (n - 1) * 0.5) * rowSpacing;
+      enterSpawnedAtSec[i] = -1;
+    }
+
+    // Solve vStart so the rigid train covers exact distance from rightSpawnX to box 0's resting slot over T = 1.6s
+    // under v(t) = vBase + (vStart - vBase) * (1 - easeOutCubic(t / T)), giving C1 seamless handoff to vBase.
+    const targetDist = Math.max(0.5, enterRightSpawnX - (enterEndX[0] ?? 0));
+    enterTotalDistWorld = targetDist;
+    const minSpecStartWorld = pCfg.inStartSpeedWidthRatio * stageWidthPx * worldPerPx;
+    const requiredStartWorld =
+      enterBaseSpeedWorld +
+      Math.max(0, targetDist - enterBaseSpeedWorld * enterDurationSec) /
+        Math.max(0.05, enterDurationSec * 0.25);
+    enterStartSpeedWorld = Math.max(minSpecStartWorld, requiredStartWorld);
+
+    sceneMotionMode = 'entering';
+    isSceneRunning = true;
+    isSceneInteractive = false;
+    syncControlsAndA11y();
+  }
+
+  function finishEntranceImmediate(): void {
+    ensureSceneLayoutCurrent();
+    if (sceneMotionMode !== 'normal') {
+      sceneMotionMode = 'normal';
+      flowOffset = computeRestingFlowOffset();
+      flowFactor = 1;
+      dragInertiaVel = 0;
+      nudgeRemaining = 0;
+      for (const box of boxes) {
+        box.root.visible = true;
+        box.opacity = 1;
+      }
+      syncControlsAndA11y();
+      applyRestingShelfRender();
+    } else {
+      syncControlsAndA11y();
+    }
+  }
+
+  function beginParallelCloseToShelf(maxCloseSec: number): void {
+    clearHoverStates();
+    setBackCanvasBlurred(false);
+    isSceneInteractive = false;
+    if (state === 'shelf') return;
+
+    // Return any open card AND begin closing/deselecting the selected box in parallel (<= 0.7s total, G3).
+    const cardReturnSec = Math.min(CONFIG.scenes.projects.cardReturnSpeedupSec, Math.max(0.2, maxCloseSec * 0.78));
+    if ((state === 'reading' || state === 'opening') && readingCard) {
+      activeCardReturnOverrideSec = cardReturnSec;
+      queuedAction = null;
+      beginReturnCard(false);
+    } else {
+      queuedAction = null;
+    }
+
+    if (selectedIndex !== null) {
+      const selBox = boxes[selectedIndex];
+      if (selBox) {
+        selBox.lidTarget = 0;
+        selBox.returningToRow = true;
+      }
+      boxYieldForReading = false;
+      state = 'deselecting';
+      syncControlsAndA11y();
+    }
+  }
+
+  function estimateExitAccelerationDuration(): number {
+    ensureSceneLayoutCurrent();
+    const pCfg = CONFIG.scenes.projects;
+    const worldPerPx = visibleWidthAtBoxDepth / Math.max(1, stageWidthPx);
+    const halfVis = visibleWidthAtBoxDepth * 0.5;
+    const leftClear = -(halfVis + BW * 0.95);
+    let rightmost = -Infinity;
+    for (let i = 0; i < boxes.length; i++) {
+      const rx = getBoxWrappedX(i);
+      if (rx > rightmost) rightmost = rx;
+    }
+    const distNeed = Math.max(0.1, rightmost - leftClear);
+    const vBase = cfg.flowSpeedPxPerSec * worldPerPx;
+    const vEnd = pCfg.outEndSpeedWidthRatio * stageWidthPx * worldPerPx;
+    const rawDur = solveExitTimeSec(distNeed, vBase, vEnd, pCfg.outAccelDurationSec, pCfg.outAccelCapSec);
+    return Math.min(pCfg.outAccelCapSec, rawDur + 0.05);
+  }
+
+  function startExitAcceleration(fastInterrupt = false): number {
+    ensureSceneLayoutCurrent();
+    const prevMode = sceneMotionMode;
+    const pCfg = CONFIG.scenes.projects;
+    const worldPerPx = visibleWidthAtBoxDepth / Math.max(1, stageWidthPx);
+    const halfVis = visibleWidthAtBoxDepth * 0.5;
+
+    if (prevMode === 'empty') {
+      sceneMotionMode = 'empty';
+      isSceneRunning = true;
+      isSceneInteractive = false;
+      syncControlsAndA11y();
+      return 0.25;
+    }
+
+    exitElapsedSec = 0;
+    lastExitTraveledWorld = 0;
+    exitAccelDurSec = fastInterrupt ? 0.55 : pCfg.outAccelDurationSec;
+    exitCapDurSec = fastInterrupt ? 0.8 : pCfg.outAccelCapSec;
+    exitBaseSpeedWorld = cfg.flowSpeedPxPerSec * worldPerPx;
+    exitEndSpeedWorld = (fastInterrupt ? 2.4 : pCfg.outEndSpeedWidthRatio) * stageWidthPx * worldPerPx;
+    exitLeftClearX = -(halfVis + BW * 0.95);
+
+    let rightmost = -Infinity;
+    if (prevMode === 'entering') {
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i]!;
+        if (box.root.visible && box.opacity > 0.02) {
+          const rx = box.root.position.x;
+          exitStartX[i] = rx;
+          exitStartOpacity[i] = box.opacity;
+          if (rx > rightmost) rightmost = rx;
+        } else {
+          exitStartX[i] = exitLeftClearX - 10;
+          exitStartOpacity[i] = 0;
+        }
+      }
+      if (rightmost === -Infinity) {
+        sceneMotionMode = 'empty';
+        isSceneRunning = true;
+        isSceneInteractive = false;
+        syncControlsAndA11y();
+        return 0.25;
+      }
+    } else {
+      if (state !== 'shelf' || selectedIndex !== null || readingCard !== null) {
+        resetToShelfImmediate();
+      }
+      for (let i = 0; i < boxes.length; i++) {
+        const box = boxes[i]!;
+        const rx = prevMode === 'exiting' ? box.root.position.x : getBoxWrappedX(i);
+        const startOp = prevMode === 'exiting' ? box.opacity : 1;
+        exitStartX[i] = rx;
+        exitStartOpacity[i] = startOp;
+        if (startOp > 0.02 && rx > rightmost) rightmost = rx;
+      }
+      if (rightmost === -Infinity) {
+        sceneMotionMode = 'empty';
+        isSceneRunning = true;
+        isSceneInteractive = false;
+        syncControlsAndA11y();
+        return 0.25;
+      }
+    }
+
+    const distNeed = Math.max(0.1, rightmost - exitLeftClearX);
+    const rawDur = solveExitTimeSec(
+      distNeed,
+      exitBaseSpeedWorld,
+      exitEndSpeedWorld,
+      exitAccelDurSec,
+      exitCapDurSec,
+    );
+    const dur = Math.min(exitCapDurSec, rawDur + 0.05);
+
+    sceneMotionMode = 'exiting';
+    isSceneRunning = true;
+    isSceneInteractive = false;
+    syncControlsAndA11y();
+    return dur;
+  }
+
+  function resetToShelfImmediate(): void {
+    clearStateTimer();
+    activeFlights.length = 0;
+    queuedAction = null;
+    activeCardReturnOverrideSec = null;
+    boxYieldForReading = false;
+    gapClosedCard = null;
+    readingCard = null;
+    selectedIndex = null;
+    state = 'shelf';
+    sceneMotionMode = 'normal';
+    flowFactor = 0;
+    dragInertiaVel = 0;
+    nudgeRemaining = 0;
+    isDraggingRow = false;
+    isTouchingStage = false;
+    isFocusInStage = false;
+    downState = null;
+
+    setBackCanvasBlurred(false);
+    clearHoverStates();
+
+    for (const box of boxes) {
+      box.root.visible = true;
+      box.lidTarget = 0;
+      box.lidCurrent = 0;
+      box.hinge.rotation.x = 0;
+      box.lidUnderMesh.visible = false;
+      box.returningToRow = false;
+      box.hovered = false;
+      box.focused = false;
+      updateBoxFrontVisual(box);
+
+      for (const c of box.cards) {
+        c.busy = false;
+        c.hoveredBtn = -1;
+        c.focusedBtn = -1;
+        c.tabHovered = false;
+        c.tabFocused = false;
+        c.location = 'box';
+        if (c.root.parent !== box.root) {
+          box.root.attach(c.root);
+        }
+        const restSlot = computeSlotLocalPos(
+          c.homeFolderIndex,
+          box.cards.length,
+          false,
+          0,
+          tmpSlotPos,
+        );
+        c.root.position.copy(restSlot);
+        c.root.quaternion.copy(slotRestQuat);
+        c.root.scale.setScalar(1);
+        c.root.visible = false;
+      }
+
+      moveBoxToBackScene(box);
+    }
+
+    syncControlsAndA11y();
+    applyRestingShelfRender();
+  }
+
   return {
     setRevealProgress(progress: number): void {
       const prevInteractive = revealProgress >= cfg.revealInteractiveThreshold;
@@ -3338,9 +3888,76 @@ export function mountProjects3DScene(
         syncControlsAndA11y();
       }
     },
+    setSceneMode(enabled: boolean): void {
+      isSceneMode = enabled;
+      if (enabled) {
+        revealProgress = 1;
+        sceneMotionMode = 'normal';
+        for (const box of boxes) {
+          for (const m of box.wallMaterials) {
+            m.transparent = true;
+          }
+        }
+        syncControlsAndA11y();
+      } else {
+        isSceneRunning = true;
+        isSceneInteractive = true;
+        sceneMotionMode = 'normal';
+        for (const box of boxes) {
+          box.root.visible = true;
+          box.lastAppliedOpacity = -1;
+          setBoxOpacity(box, 1);
+        }
+        backCanvasDirty = true;
+        syncControlsAndA11y();
+      }
+    },
+    setSceneRunning(running: boolean): void {
+      isSceneRunning = running;
+      if (running) {
+        ensureSceneLayoutCurrent();
+        if (sceneMotionMode === 'normal') {
+          flowFactor = 1;
+          backCanvasDirty = true;
+          renderBothCanvases();
+        }
+      } else {
+        flowFactor = 0;
+        clearHoverStates();
+      }
+    },
+    setSceneInteractive(interactive: boolean): void {
+      isSceneInteractive = interactive;
+      if (!interactive) {
+        clearHoverStates();
+        isDraggingRow = false;
+        isTouchingStage = false;
+        isFocusInStage = false;
+        downState = null;
+        frontCanvas.style.cursor = 'default';
+      }
+      syncControlsAndA11y();
+    },
+    isLoopRunning(): boolean {
+      if (isDestroyed || isTabHidden) return false;
+      const hasPending = state !== 'shelf' || activeFlights.length > 0;
+      return isSceneMode ? isSceneRunning || hasPending : isNearViewport || hasPending;
+    },
+    prepareEmptyEntrance,
+    startEntranceFlow,
+    finishEntranceImmediate,
+    hasOpenSelection: () => state !== 'shelf' || selectedIndex !== null || readingCard !== null,
+    beginParallelCloseToShelf,
+    estimateExitAccelerationDuration,
+    startExitAcceleration,
+    resetToShelfImmediate,
+    getBoxCount: () => boxes.length,
     resize(): void {
       canHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
       computeCameraAndLayout();
+      if (isSceneMode && sceneMotionMode === 'normal') {
+        applyRestingShelfRender();
+      }
     },
     destroy(): void {
       isDestroyed = true;
