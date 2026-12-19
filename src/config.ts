@@ -403,7 +403,7 @@ export const CONFIG = {
       outLiftY: 24,
       hintFadeDuration: 0.3,
       inEase: 'power2.out',
-      outEase: 'power2.in',
+      outEase: 'power2.out',
     },
     projects: {
       headingInDuration: 0.4,
@@ -457,7 +457,7 @@ export const CONFIG = {
       outTextDuration: 0.55,
       outLiftY: 16,
       inEase: 'power2.out',
-      outEase: 'power2.in',
+      outEase: 'power2.out',
     },
   },
 } as const;

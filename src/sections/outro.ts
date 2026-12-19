@@ -127,7 +127,10 @@ function hideCtaAnimated(): void {
   if (!ctaWrapEl) return;
 
   ctaWrapEl.style.pointerEvents = 'none';
-  if (prefersReducedMotion() || Number.parseFloat(ctaWrapEl.style.opacity || '0') <= 0.005) {
+  if (
+    prefersReducedMotion() ||
+    Number.parseFloat(window.getComputedStyle(ctaWrapEl).opacity || '0') <= 0.005
+  ) {
     hideCtaImmediately();
     return;
   }
@@ -559,8 +562,11 @@ export function getSceneDefinition(): SceneDefinition | null {
       cancelStillTimer();
       ctaTween?.kill();
       ctaTween = null;
+      if (ctaWrapEl) {
+        ctaWrapEl.style.pointerEvents = 'none';
+      }
 
-      speech?.cancel(textDur);
+      speech?.cancel(textDur, false);
       void pixelEngine.disperse({ duration: disperseDur });
 
       const tl = gsap.timeline({

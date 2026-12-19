@@ -366,7 +366,7 @@ export function getSceneDefinition(): SceneDefinition | null {
       awaitingOriginForSceneSpeech = false;
       killSceneHintTween();
 
-      speech?.cancel(textDur);
+      speech?.cancel(textDur, false);
       void pixelEngine.disperse({ duration: disperseDur });
 
       const tl = gsap.timeline({

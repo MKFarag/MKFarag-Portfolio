@@ -40,7 +40,7 @@ export interface WordSpeechController {
   setOrigin: (x: number, y: number) => void;
   setHandlers: (onSpeak: (burst: SpokenWordBurst) => void, onClear: () => void) => void;
   start: (mode: SpeechMode, startDelaySec?: number) => void;
-  cancel: (fadeDurationSec?: number) => void;
+  cancel: (fadeDurationSec?: number, fadeWords?: boolean) => void;
   skipImmediately: () => void;
   resetUnspoken: () => void;
   getState: () => SpeechState;
@@ -370,13 +370,17 @@ export function createWordSpeechController(
       }
     },
 
-    cancel(fadeDurationSec = CONFIG.reveal.reverseDuration): void {
+    cancel(fadeDurationSec = CONFIG.reveal.reverseDuration, fadeWords = true): void {
       generation += 1;
       state = 'idle';
       completedCount = 0;
       cancelLaunches();
       killFadeTween();
       clearHandler?.();
+
+      if (!fadeWords) {
+        return;
+      }
 
       if (prefersReducedMotion()) {
         for (const entry of entries) {

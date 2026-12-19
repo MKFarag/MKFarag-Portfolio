@@ -95,15 +95,17 @@ export const CONTENT = {
   skillsSection: {
     heading: 'Stack & Capabilities',
     skills: [
-      // Highlighted core skills (7)
+      // Highlighted core skills (9)
       { label: 'ASP.NET Core', highlight: true },
       { label: 'Spring Boot', highlight: true },
       { label: 'ECM', highlight: true },
       { label: 'IBM ACE', highlight: true },
       { label: 'IBM MQ', highlight: true },
+      { label: 'IBM API Connect', highlight: true },
+      { label: 'IBM ODM', highlight: true },
       { label: 'RESTful API', highlight: true },
       { label: 'Laravel', highlight: true },
-      // Regular skills (30)
+      // Regular skills (28)
       { label: '.NET', highlight: false },
       { label: 'C#', highlight: false },
       { label: 'Java', highlight: false },
@@ -115,10 +117,8 @@ export const CONTENT = {
       { label: 'EF Core', highlight: false },
       { label: 'ESQL', highlight: false },
       { label: 'Jakarta EE', highlight: false },
-      { label: 'IBM API Connect', highlight: false },
       { label: 'IBM webMethods', highlight: false },
       { label: 'IBM BAW', highlight: false },
-      { label: 'IBM ODM', highlight: false },
       { label: 'SQL Server', highlight: false },
       { label: 'PostgreSQL', highlight: false },
       { label: 'MongoDB', highlight: false },
