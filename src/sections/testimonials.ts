@@ -969,18 +969,40 @@ function buildContent(): void {
       targets: [headerEl, viewportEl],
       onComplete: () => {
         isFlowEnabled = true;
+        if (!pointerDown) {
+          isTouching = false;
+          isDragging = false;
+        }
+        if (ringWidth <= 0) {
+          measureGeometry();
+        }
+        if (sectionEl) {
+          const rect = sectionEl.getBoundingClientRect();
+          const band = cfg.viewportMarginPx;
+          if (rect.bottom >= -band && rect.top <= window.innerHeight + band) {
+            isNearViewport = true;
+            startTicker();
+            renderCards();
+          }
+        }
       },
       onReverseStart: () => {
-        ringWidth = 0;
-  lastMeasuredViewportW = 0;
-  isFlowEnabled = false;
+        isFlowEnabled = false;
+        isTouching = false;
+        pointerDown = false;
+        isDragging = false;
+        activePointerId = null;
+        isHovered = false;
       },
       onReverseComplete: () => {
-        ringWidth = 0;
-  lastMeasuredViewportW = 0;
-  isFlowEnabled = false;
+        isFlowEnabled = false;
         flowMultiplier = 0;
         inertiaVelocity = 0;
+        isTouching = false;
+        pointerDown = false;
+        isDragging = false;
+        activePointerId = null;
+        isHovered = false;
       },
     });
   }
@@ -1135,6 +1157,11 @@ function buildContent(): void {
         } else {
           stopTicker();
           inertiaVelocity = 0;
+          isTouching = false;
+          pointerDown = false;
+          isDragging = false;
+          activePointerId = null;
+          isHovered = false;
         }
       },
       { rootMargin: `${margin}px 0px ${margin}px 0px`, threshold: 0 },
