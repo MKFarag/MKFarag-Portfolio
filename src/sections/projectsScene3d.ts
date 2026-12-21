@@ -142,7 +142,61 @@ type QueuedAction =
   | { readonly type: 'deselect-box'; readonly restoreFocus: boolean }
   | null;
 
-const COLOR_EDGE_FOCUS = new Color(0x3dff8a);
+const ACCENT = CONFIG.colors.accent;
+const ACCENT_DIM = CONFIG.colors.accentDim;
+const ACCENT_GRAD = CONFIG.colors.accentGradient;
+const COLOR_EDGE_FOCUS = new Color(ACCENT);
+
+function createAccentGradient(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  alpha: number,
+): CanvasGradient {
+  const g = ctx.createLinearGradient(x0, 0, x1, 0);
+  const toRgba = (hex: string, a: number): string => {
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16) & 255;
+    const gr = (n >> 8) & 255;
+    const b = n & 255;
+    return `rgba(${r}, ${gr}, ${b}, ${a})`;
+  };
+  g.addColorStop(0, toRgba(ACCENT_GRAD.start, alpha));
+  g.addColorStop(0.52, toRgba(ACCENT_GRAD.mid, alpha));
+  g.addColorStop(1, toRgba(ACCENT_GRAD.end, alpha));
+  return g;
+}
+function drawGlowingAccentDivider(
+  ctx: CanvasRenderingContext2D,
+  y: number,
+  width: number,
+  height: number,
+  alpha: number,
+): void {
+  const grad = createAccentGradient(ctx, 0, width, alpha);
+  ctx.save();
+  ctx.shadowColor = `rgba(180, 76, 255, ${0.58 * alpha})`;
+  ctx.shadowBlur = 10;
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, y, width, height);
+  ctx.restore();
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, y, width, height);
+}
+
+function createTitleGradient(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  x1: number,
+  bright: boolean,
+): CanvasGradient {
+  const g = ctx.createLinearGradient(x0, 0, Math.max(x0 + 120, x1), 0);
+  g.addColorStop(0, bright ? '#7FF7FF' : ACCENT_GRAD.start);
+  g.addColorStop(0.62, bright ? '#DF9EFF' : ACCENT);
+  g.addColorStop(1, bright ? '#FF88C8' : '#C95BFF');
+  return g;
+}
+
 const Y_AXIS = new Vector3(0, 1, 0);
 
 function clamp(v: number, min: number, max: number): number {
@@ -347,7 +401,7 @@ function paintBoxFrontWall(
   ctx.fillRect(0, 0, w, h);
 
   const borderCol = focused
-    ? '#3DFF8A'
+    ? ACCENT
     : hovered
       ? 'rgba(242, 242, 242, 0.56)'
       : 'rgba(242, 242, 242, 0.24)';
@@ -356,7 +410,7 @@ function paintBoxFrontWall(
   ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
 
   ctx.fillStyle = focused
-    ? '#3DFF8A'
+    ? ACCENT
     : hovered
       ? 'rgba(242, 242, 242, 0.86)'
       : 'rgba(242, 242, 242, 0.56)';
@@ -365,7 +419,7 @@ function paintBoxFrontWall(
   ctx.fillStyle = hovered ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.14)';
   ctx.fillRect(3, 5, w - 6, 2);
 
-  const bracketCol = focused ? '#3DFF8A' : '#F2F2F2';
+  const bracketCol = focused ? ACCENT : '#F2F2F2';
   drawCornerBracket(ctx, 0, 0, 22, 5, 'tl', bracketCol);
   drawCornerBracket(ctx, w, 0, 22, 5, 'tr', bracketCol);
 
@@ -382,7 +436,7 @@ function paintBoxFrontWall(
   const fontSize = Math.round(w * (13 / 209));
   ctx.font = `300 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = focused ? '#3DFF8A' : hovered ? '#D6D6D6' : '#A6A6A6';
+  ctx.fillStyle = focused ? ACCENT : hovered ? '#D6D6D6' : '#A6A6A6';
   drawSpacedText(ctx, label.toUpperCase(), w * 0.5, Math.round(h * 0.86), Math.round(fontSize * 0.34));
 }
 
@@ -502,7 +556,7 @@ function createFloorDotTexture(maxAnisotropy: number): CanvasTexture {
 
 /**
  * Archival card BACK texture (visible when filed back-facing inside the open box and during initial lift):
- * - Same crisp top tab band (green uppercase mono project title + right-aligned muted category + green hairline)
+ * - Same crisp top tab band (accent uppercase mono project title + right-aligned muted category + tri-color gradient hairline)
  * - Clean matte dark archival body with recessed inner frame & pixel dot-grid (no details leaked while filed)
  */
 function drawCardBack(card: CardRuntime, force = false): void {
@@ -532,6 +586,17 @@ function drawCardBack(card: CardRuntime, force = false): void {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
+  // Subtle ambient glow under the header band matching the neon cyan->purple->pink card style
+  const backGlow = ctx.createRadialGradient(W * 0.4, tabH + 8, 6, W * 0.4, tabH + 8, W * 0.48);
+  backGlow.addColorStop(0, isTabHighlight ? 'rgba(45, 240, 255, 0.16)' : 'rgba(45, 240, 255, 0.09)');
+  backGlow.addColorStop(
+    0.48,
+    isTabHighlight ? 'rgba(180, 76, 255, 0.12)' : 'rgba(180, 76, 255, 0.065)',
+  );
+  backGlow.addColorStop(1, 'rgba(8, 9, 10, 0)');
+  ctx.fillStyle = backGlow;
+  ctx.fillRect(0, tabH, W, H - tabH);
+
   // Recessed inner archival back panel + pixel dot-grid below the tab band
   const innerPad = 20;
   const innerTop = tabH + 16;
@@ -553,22 +618,21 @@ function drawCardBack(card: CardRuntime, force = false): void {
   // Top tab band (visible above box rim when filed)
   const bandGrad = ctx.createLinearGradient(0, 0, 0, tabH);
   if (isTabHighlight) {
-    bandGrad.addColorStop(0, '#222624');
-    bandGrad.addColorStop(1, '#191c1a');
+    bandGrad.addColorStop(0, '#261e33');
+    bandGrad.addColorStop(1, '#181424');
   } else {
-    bandGrad.addColorStop(0, '#171818');
-    bandGrad.addColorStop(1, '#121313');
+    bandGrad.addColorStop(0, '#181620');
+    bandGrad.addColorStop(1, '#121118');
   }
   ctx.fillStyle = bandGrad;
   ctx.fillRect(0, 0, W, tabH);
 
-  // Thin green hairline under top band
-  ctx.fillStyle = isTabHighlight ? 'rgba(61, 255, 138, 0.72)' : 'rgba(61, 255, 138, 0.42)';
-  ctx.fillRect(0, tabH, W, 1.5);
+  // Glowing neon tri-color gradient hairline (cyan -> neon purple -> magenta) under top band
+  drawGlowingAccentDivider(ctx, tabH, W, 2, isTabHighlight ? 1 : 0.8);
 
   // Outer perimeter & corner notches
   const borderCol = isFocused
-    ? '#3DFF8A'
+    ? ACCENT
     : isTabHighlight
       ? 'rgba(242, 242, 242, 0.62)'
       : 'rgba(242, 242, 242, 0.22)';
@@ -576,10 +640,10 @@ function drawCardBack(card: CardRuntime, force = false): void {
   ctx.lineWidth = isFocused ? 2.5 : 1.5;
   ctx.strokeRect(0.75, 0.75, W - 1.5, H - 1.5);
 
-  ctx.fillStyle = isFocused || isTabHighlight ? '#3DFF8A' : 'rgba(242, 242, 242, 0.56)';
+  ctx.fillStyle = isFocused || isTabHighlight ? ACCENT : 'rgba(242, 242, 242, 0.56)';
   ctx.fillRect(0, 0, W, 2.5);
 
-  const bracketCol = isFocused ? '#3DFF8A' : 'rgba(242, 242, 242, 0.45)';
+  const bracketCol = isFocused ? ACCENT : 'rgba(242, 242, 242, 0.45)';
   drawCornerBracket(ctx, 0, 0, 11, 2.5, 'tl', bracketCol);
   drawCornerBracket(ctx, W, H, 11, 2.5, 'br', bracketCol);
 
@@ -596,7 +660,7 @@ function drawCardBack(card: CardRuntime, force = false): void {
 
   let titleX = padX;
   if (isTabHighlight && card.location === 'box') {
-    ctx.fillStyle = '#3DFF8A';
+    ctx.fillStyle = ACCENT;
     ctx.fillRect(padX, Math.round(tabH * 0.5 - 2), 11, 4);
     titleX = padX + 18;
   }
@@ -611,7 +675,8 @@ function drawCardBack(card: CardRuntime, force = false): void {
     titleTrack = Math.max(0.5, titleTrack - 0.15);
     ctx.font = `600 ${titleSize}px "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace`;
   }
-  ctx.fillStyle = '#3DFF8A';
+  const backTitleW = measureTrackedTextWidth(ctx, titleUpper, titleTrack);
+  ctx.fillStyle = createTitleGradient(ctx, titleX, titleX + backTitleW, isTabHighlight);
   drawTrackedTextLeft(ctx, titleUpper, titleX, tabH * 0.5 + 1, titleTrack);
 
   card.backTex.needsUpdate = true;
@@ -620,11 +685,11 @@ function drawCardBack(card: CardRuntime, force = false): void {
 /**
  * S3.2 Card face texture drawn in 512x376 logical space (1024x752 base, 1536x1128 on high-DPR):
  * - Subtle dot-grid pattern on body
- * - Top band with project name in green #3DFF8A (uppercase mono 600) and category tag right-aligned in muted gray
- * - Thin green line (~40% opacity) under top band
+ * - Top band with project name in blue-violet accent (uppercase mono 600) and category tag right-aligned in muted gray
+ * - Tri-color gradient hairline (cyan -> blue-violet -> pink) under top band
  * - Description (up to 4 lines, ~20px, #b8b8b8)
  * - Outlined tech chips (wrap to second row)
- * - Live ↗ (green outline, first) and GitHub → (outlined) UV hotspots with hover redraw
+ * - Live ↗ (accent outline, first) and GitHub → (outlined) UV hotspots with hover redraw
  */
 function drawCardFace(card: CardRuntime, force = false): void {
   const cfg = CONFIG.cardDeck.scene3d;
@@ -656,8 +721,38 @@ function drawCardFace(card: CardRuntime, force = false): void {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, W, H);
 
-  // Subtle dot-grid pattern across the body below the top band
+  // Subtle ambient neon glow spilling downward from the gradient divider
   const tabH = 54;
+  const bodyGlowCyan = ctx.createRadialGradient(
+    W * 0.34,
+    tabH + 10,
+    8,
+    W * 0.34,
+    tabH + 10,
+    W * 0.5,
+  );
+  bodyGlowCyan.addColorStop(
+    0,
+    isReading || isTabHighlight ? 'rgba(45, 240, 255, 0.17)' : 'rgba(45, 240, 255, 0.1)',
+  );
+  bodyGlowCyan.addColorStop(
+    0.5,
+    isReading || isTabHighlight ? 'rgba(180, 76, 255, 0.12)' : 'rgba(180, 76, 255, 0.065)',
+  );
+  bodyGlowCyan.addColorStop(1, 'rgba(8, 9, 10, 0)');
+  ctx.fillStyle = bodyGlowCyan;
+  ctx.fillRect(0, tabH, W, H - tabH);
+
+  const bodyGlowPink = ctx.createRadialGradient(W * 0.85, tabH + 4, 4, W * 0.85, tabH + 4, W * 0.34);
+  bodyGlowPink.addColorStop(
+    0,
+    isReading || isTabHighlight ? 'rgba(255, 62, 165, 0.13)' : 'rgba(255, 62, 165, 0.065)',
+  );
+  bodyGlowPink.addColorStop(1, 'rgba(8, 9, 10, 0)');
+  ctx.fillStyle = bodyGlowPink;
+  ctx.fillRect(0, tabH, W, H - tabH);
+
+  // Subtle dot-grid pattern across the body below the top band
   ctx.fillStyle = 'rgba(242, 242, 242, 0.045)';
   const dotStep = 14;
   for (let y = tabH + 12; y < H - 10; y += dotStep) {
@@ -669,22 +764,27 @@ function drawCardFace(card: CardRuntime, force = false): void {
   // Top band
   const bandGrad = ctx.createLinearGradient(0, 0, 0, tabH);
   if (isTabHighlight) {
-    bandGrad.addColorStop(0, '#222624');
-    bandGrad.addColorStop(1, '#191c1a');
+    bandGrad.addColorStop(0, '#261e33');
+    bandGrad.addColorStop(1, '#181424');
   } else {
-    bandGrad.addColorStop(0, '#171818');
-    bandGrad.addColorStop(1, '#121313');
+    bandGrad.addColorStop(0, '#181620');
+    bandGrad.addColorStop(1, '#121118');
   }
   ctx.fillStyle = bandGrad;
   ctx.fillRect(0, 0, W, tabH);
 
-  // Thin green line (~40% opacity) directly under top band
-  ctx.fillStyle = isTabHighlight ? 'rgba(61, 255, 138, 0.68)' : 'rgba(61, 255, 138, 0.4)';
-  ctx.fillRect(0, tabH, W, 1.5);
+  // Glowing neon tri-color gradient hairline (cyan -> neon purple -> magenta) directly under top band
+  drawGlowingAccentDivider(
+    ctx,
+    tabH,
+    W,
+    2,
+    isTabHighlight ? 1 : isReading ? 0.96 : 0.78,
+  );
 
   // Subtle perimeter frame
   const borderCol = isFocused
-    ? '#3DFF8A'
+    ? ACCENT
     : isTabHighlight
       ? 'rgba(242, 242, 242, 0.62)'
       : isReading
@@ -697,13 +797,13 @@ function drawCardFace(card: CardRuntime, force = false): void {
   // Crisp top rim & corner notches
   ctx.fillStyle =
     isFocused || isTabHighlight
-      ? '#3DFF8A'
+      ? ACCENT
       : isReading
         ? 'rgba(242, 242, 242, 0.68)'
         : 'rgba(242, 242, 242, 0.54)';
   ctx.fillRect(0, 0, W, 2.5);
 
-  const bracketCol = isFocused ? '#3DFF8A' : isReading ? '#b8b8b8' : 'rgba(242, 242, 242, 0.45)';
+  const bracketCol = isFocused ? ACCENT : isReading ? '#b8b8b8' : 'rgba(242, 242, 242, 0.45)';
   drawCornerBracket(ctx, 0, 0, 11, 2.5, 'tl', bracketCol);
   drawCornerBracket(ctx, W, H, 11, 2.5, 'br', bracketCol);
 
@@ -721,10 +821,10 @@ function drawCardFace(card: CardRuntime, force = false): void {
   ctx.textBaseline = 'middle';
   drawTrackedTextLeft(ctx, catLabel, catStartX, tabH * 0.5 + 1, catTrack);
 
-  // Project name in green #3DFF8A (uppercase mono 600)
+  // Project name in blue-violet accent (uppercase mono 600)
   let titleX = padX;
   if (isTabHighlight && card.location === 'box') {
-    ctx.fillStyle = '#3DFF8A';
+    ctx.fillStyle = ACCENT;
     ctx.fillRect(padX, Math.round(tabH * 0.5 - 2), 11, 4);
     titleX = padX + 18;
   }
@@ -739,7 +839,8 @@ function drawCardFace(card: CardRuntime, force = false): void {
     titleFont -= 0.75;
     titleTrack = Math.max(0.4, titleTrack - 0.12);
   }
-  ctx.fillStyle = isTabHighlight ? '#7EFFB2' : '#3DFF8A';
+  const faceTitleW = measureTrackedTextWidth(ctx, titleUpper, titleTrack);
+  ctx.fillStyle = createTitleGradient(ctx, titleX, titleX + faceTitleW, isTabHighlight);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   drawTrackedTextLeft(ctx, titleUpper, titleX, tabH * 0.5 + 1, titleTrack);
@@ -841,20 +942,20 @@ function drawCardFace(card: CardRuntime, force = false): void {
       const bw = Math.ceil(labelW + 28);
 
       if (isBtnHover) {
-        ctx.fillStyle = isLive ? '#3DFF8A' : 'rgba(61, 255, 138, 0.14)';
+        ctx.fillStyle = isLive ? ACCENT : ACCENT_DIM;
         ctx.fillRect(bx, by, bw, bh);
       }
 
-      ctx.strokeStyle = isLive || isBtnHover ? '#3DFF8A' : 'rgba(242, 242, 242, 0.42)';
+      ctx.strokeStyle = isLive || isBtnHover ? ACCENT : 'rgba(242, 242, 242, 0.42)';
       ctx.lineWidth = isBtnHover ? 2 : 1.5;
       ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
       ctx.fillStyle = isBtnHover
         ? isLive
           ? '#050505'
-          : '#3DFF8A'
+          : ACCENT
         : isLive
-          ? '#3DFF8A'
+          ? ACCENT
           : '#F2F2F2';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';

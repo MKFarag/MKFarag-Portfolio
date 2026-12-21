@@ -22,10 +22,49 @@
   --color-surface-elevated: #121212;
   --color-text: #f2f2f2;
   --color-text-muted: #949494;
-  --color-accent: #3dff8a;
-  --color-accent-dim: rgba(61, 255, 138, 0.12);
+  --color-accent: #bc5cff;
+  --color-accent-dim: rgba(188, 92, 255, 0.14);
+  --color-accent-soft: rgba(188, 92, 255, 0.48);
+  --color-accent-grad-start: #2df0ff;
+  --color-accent-grad-mid: #b44cff;
+  --color-accent-grad-end: #ff3ea5;
+  --color-accent-gradient: linear-gradient(
+    90deg,
+    var(--color-accent-grad-start) 0%,
+    var(--color-accent-grad-mid) 52%,
+    var(--color-accent-grad-end) 100%
+  );
+  --color-accent-gradient-soft: linear-gradient(
+    90deg,
+    rgba(45, 240, 255, 0.58) 0%,
+    rgba(180, 76, 255, 0.56) 52%,
+    rgba(255, 62, 165, 0.54) 100%
+  );
+  --color-accent-btn-gradient: linear-gradient(
+    135deg,
+    #6d28d9 0%,
+    #9333ea 52%,
+    #db2777 100%
+  );
+  --color-accent-text-gradient: linear-gradient(
+    90deg,
+    #38e8ff 0%,
+    #6ea8ff 36%,
+    #b44cff 72%,
+    #d05cff 100%
+  );
   --color-border: rgba(242, 242, 242, 0.14);
   --color-border-strong: rgba(242, 242, 242, 0.28);
+  --color-border-bright: rgba(242, 242, 242, 0.42);
+
+  /* Palette aliases used across sections.css */
+  --bg: var(--color-bg);
+  --surface: var(--color-surface);
+  --raised: var(--color-surface-elevated);
+  --ink: var(--color-text);
+  --muted: var(--color-text-muted);
+  --border: var(--color-border);
+  --border-strong: var(--color-border-strong);
 
   /* Pixel grid unit */
   --px: 4px;

@@ -393,7 +393,7 @@ function renderSphereChips(dtSec: number): void {
     const chip = chips[i];
     if (!chip) continue;
 
-    // Ease individual chip hover boost smoothly forward (scale ~1.15, green outline).
+    // Ease individual chip hover boost smoothly forward (scale ~1.15, accent outline).
     const targetHover = i === hoveredIndex ? 1 : 0;
     chip.hoverBlend += (targetHover - chip.hoverBlend) * hoverRate;
     if (Math.abs(targetHover - chip.hoverBlend) < 0.002) {

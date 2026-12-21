@@ -453,7 +453,7 @@ function resetAndMountForm(): void {
   statusEl.setAttribute('aria-live', 'polite');
   statusEl.hidden = true;
 
-  // Primary submit button (green accent).
+  // Primary submit button (accent).
   const actions = document.createElement('div');
   actions.className = 'contact-modal__actions';
 

@@ -7,8 +7,15 @@ export const CONFIG = {
     surfaceElevated: '#121212',
     textPrimary: '#F2F2F2',
     textMuted: '#949494',
-    // Electric green accent reserved strictly for UI text, links, buttons, and active outlines.
-    accent: '#3DFF8A',
+    // Vivid neon purple accent reserved strictly for UI text, links, buttons, and active outlines.
+    accent: '#BC5CFF',
+    accentBright: '#DC9BFF',
+    accentDim: 'rgba(188, 92, 255, 0.16)',
+    accentGradient: {
+      start: '#2DF0FF',
+      mid: '#B44CFF',
+      end: '#FF3EA5',
+    },
     border: 'rgba(242, 242, 242, 0.14)',
   },
   breakpoints: {
@@ -297,7 +304,7 @@ export const CONFIG = {
     frontMaxScale: 1.08,
     backOpacity: 0.28,
     frontOpacity: 1,
-    // Pure grayscale chip styles (green #3DFF8A strictly on hover/tap outline).
+    // Pure grayscale chip styles (accent #BC5CFF strictly on hover/tap outline).
     chipBg: '#0A0A0A',
     highlightedBg: '#F2F2F2',
     highlightedFontSizePx: 14,
