@@ -244,6 +244,11 @@ export const CONTENT = {
   },
   scenes: {
     announcementSuffix: 'section',
+    hud: {
+      regionAriaLabel: 'Section navigation status',
+      skippedPrefix: 'Skipped',
+      jumpBackAriaPrefix: 'Go back to',
+    },
     labels: {
       hero: 'Intro',
       projects: 'Projects',

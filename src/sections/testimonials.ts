@@ -2,6 +2,7 @@ import gsap from 'gsap';
 
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
+import { animateHeadingIn, animateHeadingOut } from '../scenes/sceneHeadingMotion';
 import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import { TESTIMONIALS, type TestimonialItem } from '../testimonials';
 import { prefersReducedMotion } from '../utils/reducedMotion';
@@ -51,6 +52,10 @@ let isNearViewport = false;
 let isTabHidden = false;
 let isFlowEnabled = false;
 let isHovered = false;
+let pointerInsideViewport = false;
+let lastPointerX = 0;
+let lastPointerY = 0;
+let lastHoverPollMs = 0;
 let ignoreHoverUntilMove = false;
 let closeHoverAnchorX: number | null = null;
 let closeHoverAnchorY: number | null = null;
@@ -427,6 +432,8 @@ function closeSpotlightImmediate(): void {
   spotlightOpenerEl = null;
   spotlightOpenedByKeyboard = false;
   isHovered = false;
+  pointerInsideViewport = false;
+  lastHoverPollMs = 0;
   ignoreHoverUntilMove = false;
   closeHoverAnchorX = null;
   closeHoverAnchorY = null;
@@ -765,6 +772,20 @@ function renderCards(): void {
   }
 }
 
+function isTargetOnCard(target: EventTarget | null): boolean {
+  if (!(target instanceof Element) || !stageEl) return false;
+  const card = target.closest('.testimonial-card');
+  return Boolean(card && stageEl.contains(card));
+}
+
+function isPointOnCard(clientX: number, clientY: number): boolean {
+  if (!stageEl) return false;
+  const hit = document.elementFromPoint(clientX, clientY);
+  if (!hit) return false;
+  const card = hit.closest('.testimonial-card');
+  return Boolean(card && stageEl.contains(card));
+}
+
 function tickCoverflow(deltaMs: number): void {
   if (!isCoverflowActive || isTabHidden || ringWidth <= 0) return;
   if (isSceneMode ? !isSceneRunning : !isNearViewport) return;
@@ -772,7 +793,23 @@ function tickCoverflow(deltaMs: number): void {
   const cfg = CONFIG.testimonials;
   const dtSec = Math.min(CONFIG.pixels.maxFrameDeltaSec, Math.max(0.001, deltaMs * 0.001));
 
-  // Marquee pauses while spotlight is open, or on hover / touch / focus / drag.
+  // If the cursor is stationary inside the viewport while cards glide past, re-check card hit-testing.
+  if (
+    pointerInsideViewport &&
+    !isDragging &&
+    !isSpotlightOpen &&
+    !ignoreHoverUntilMove &&
+    (!isSceneMode || isSceneInteractive) &&
+    (flowMultiplier > 0.002 || Math.abs(inertiaVelocity) > 0.5)
+  ) {
+    const nowMs = performance.now();
+    if (nowMs - lastHoverPollMs >= 50) {
+      lastHoverPollMs = nowMs;
+      isHovered = isPointOnCard(lastPointerX, lastPointerY);
+    }
+  }
+
+  // Marquee pauses while spotlight is open, or on card hover / touch / focus / drag.
   // During scene-mode in() and out() (non-interactive), the marquee flows continuously.
   const shouldPause =
     isSceneMode && !isSceneInteractive
@@ -859,6 +896,8 @@ function buildContent(): void {
   realCardEls = [];
   lastCenterIdx = -1;
   isHovered = false;
+  pointerInsideViewport = false;
+  lastHoverPollMs = 0;
   isTouching = false;
   isFocused = false;
   isDragging = false;
@@ -993,6 +1032,8 @@ function buildContent(): void {
         isDragging = false;
         activePointerId = null;
         isHovered = false;
+        pointerInsideViewport = false;
+        lastHoverPollMs = 0;
       },
       onReverseComplete: () => {
         isFlowEnabled = false;
@@ -1003,6 +1044,8 @@ function buildContent(): void {
         isDragging = false;
         activePointerId = null;
         isHovered = false;
+        pointerInsideViewport = false;
+        lastHoverPollMs = 0;
       },
     });
   }
@@ -1016,13 +1059,19 @@ function buildContent(): void {
   });
 
   handlePointerEnter = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse') {
+      pointerInsideViewport = true;
+      lastPointerX = event.clientX;
+      lastPointerY = event.clientY;
+    }
     if (isSceneMode && !isSceneInteractive) return;
     if (event.pointerType === 'mouse' && !isSpotlightOpen && !ignoreHoverUntilMove) {
-      isHovered = true;
+      isHovered = isTargetOnCard(event.target);
     }
   };
   handlePointerLeave = (event: PointerEvent): void => {
     if (event.pointerType === 'mouse') {
+      pointerInsideViewport = false;
       isHovered = false;
       ignoreHoverUntilMove = false;
       closeHoverAnchorX = null;
@@ -1047,6 +1096,11 @@ function buildContent(): void {
     }
   };
   handlePointerMove = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse') {
+      pointerInsideViewport = true;
+      lastPointerX = event.clientX;
+      lastPointerY = event.clientY;
+    }
     if (isSceneMode && !isSceneInteractive) return;
     if (event.pointerType === 'mouse' && !isSpotlightOpen) {
       if (ignoreHoverUntilMove) {
@@ -1059,10 +1113,10 @@ function buildContent(): void {
           ignoreHoverUntilMove = false;
           closeHoverAnchorX = null;
           closeHoverAnchorY = null;
-          isHovered = true;
+          isHovered = isTargetOnCard(event.target);
         }
-      } else if (!isHovered) {
-        isHovered = true;
+      } else {
+        isHovered = isTargetOnCard(event.target);
       }
     }
     if (!pointerDown || activePointerId !== event.pointerId) return;
@@ -1162,6 +1216,8 @@ function buildContent(): void {
           isDragging = false;
           activePointerId = null;
           isHovered = false;
+          pointerInsideViewport = false;
+          lastHoverPollMs = 0;
         }
       },
       { rootMargin: `${margin}px 0px ${margin}px 0px`, threshold: 0 },
@@ -1236,6 +1292,8 @@ export function getSceneDefinition(): SceneDefinition | null {
       isFlowEnabled = true;
       flowMultiplier = 1;
       isHovered = false;
+      pointerInsideViewport = false;
+      lastHoverPollMs = 0;
       isTouching = false;
       isFocused = false;
       isDragging = false;
@@ -1281,14 +1339,7 @@ export function getSceneDefinition(): SceneDefinition | null {
         },
       });
 
-      if (headerEl) {
-        tl.fromTo(
-          headerEl,
-          { opacity: 0, y: cfg.headingRiseY * ctx.direction },
-          { opacity: 1, y: 0, duration: inDur, ease: cfg.inEase },
-          0,
-        );
-      }
+      animateHeadingIn(tl, [headerEl], ctx);
 
       tl.to(
         sceneInElapsed,
@@ -1317,6 +1368,8 @@ export function getSceneDefinition(): SceneDefinition | null {
       isFlowEnabled = true;
       flowMultiplier = Math.max(flowMultiplier, 0.75);
       isHovered = false;
+      pointerInsideViewport = false;
+      lastHoverPollMs = 0;
       isTouching = false;
       isFocused = false;
       isDragging = false;
@@ -1325,11 +1378,11 @@ export function getSceneDefinition(): SceneDefinition | null {
       startTicker();
 
       const tl = gsap.timeline();
+      animateHeadingOut(tl, [headerEl], ctx, { maxDuration: outDur });
       const outOffsetY = -cfg.stripOutOffsetY * ctx.direction;
-      const targets = [headerEl, viewportEl].filter((x): x is HTMLElement => x !== null);
-      if (targets.length > 0) {
+      if (viewportEl) {
         tl.to(
-          targets,
+          viewportEl,
           {
             opacity: 0,
             y: outOffsetY,
@@ -1365,6 +1418,9 @@ export function getSceneDefinition(): SceneDefinition | null {
       isNearViewport = false;
       isSceneEntering = false;
       isFlowEnabled = false;
+      isHovered = false;
+      pointerInsideViewport = false;
+      lastHoverPollMs = 0;
       flowMultiplier = 0;
       inertiaVelocity = 0;
       closeSpotlightImmediate();
@@ -1452,6 +1508,7 @@ export function init(): void {
     getState: () => ({
       offsetX: Number(offsetX.toFixed(2)),
       flowMultiplier: Number(flowMultiplier.toFixed(3)),
+      isHovered,
       isRunning: isSceneMode ? isSceneRunning : isNearViewport,
       isInteractive: isSceneMode ? isSceneInteractive : isCoverflowActive,
       isSpotlightOpen,
@@ -1520,6 +1577,8 @@ export function destroy(): void {
   isSceneRunning = false;
   isSceneInteractive = false;
   isSceneEntering = false;
+  pointerInsideViewport = false;
+  lastHoverPollMs = 0;
   sceneInElapsed.value = 0;
   lastCenterIdx = -1;
 }

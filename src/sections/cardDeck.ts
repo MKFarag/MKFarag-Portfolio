@@ -10,6 +10,7 @@ import {
   type ProjectCategoryId,
 } from '../projects';
 import { createReveal, type RevealHandle } from '../utils/reveal';
+import { animateHeadingIn, animateHeadingOut } from '../scenes/sceneHeadingMotion';
 import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import type { Projects3DHandle } from './projectsScene3d';
 
@@ -603,18 +604,7 @@ function mountDesktop3DScene(): () => void {
         },
       });
 
-      tl.fromTo(
-        [heading, hintEl],
-        { opacity: 0, y: pCfg.headingRiseY * ctx.direction },
-        {
-          opacity: 1,
-          y: 0,
-          duration: headDur,
-          stagger: pCfg.headingStagger,
-          ease: pCfg.inEase,
-        },
-        0,
-      );
+      animateHeadingIn(tl, [heading, hintEl], ctx);
 
       tl.call(
         () => {
@@ -682,14 +672,17 @@ function mountDesktop3DScene(): () => void {
         pendingScenePhase = 'exiting';
       }
 
+      const headingExitMaxDur = Math.max(0.2, totalDur * 0.65);
+      animateHeadingOut(tl, [heading, hintEl], ctx, { at: 0, maxDuration: headingExitMaxDur });
+
       tl.to(
-        [heading, hintEl, footerContainer],
+        footerContainer,
         {
           opacity: 0,
-          duration: Math.min(fast ? 0.28 : pCfg.headingOutDuration, Math.max(0.2, accelDur * 0.65)),
-          ease: pCfg.outEase,
+          duration: Math.min(fast ? CONFIG.scenes.heading.fastOutDuration : CONFIG.scenes.heading.outDuration, headingExitMaxDur),
+          ease: CONFIG.scenes.heading.outEase,
         },
-        closeDur,
+        0,
       );
 
       if (tl.duration() < totalDur) {

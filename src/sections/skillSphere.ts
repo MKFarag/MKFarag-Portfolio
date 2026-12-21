@@ -2,6 +2,7 @@ import gsap from 'gsap';
 
 import { CONFIG } from '../config';
 import { CONTENT, type SkillItem } from '../content';
+import { animateHeadingIn, animateHeadingOut } from '../scenes/sceneHeadingMotion';
 import type { SceneDefinition, SceneTransitionContext } from '../scenes/sceneTypes';
 import { prefersReducedMotion } from '../utils/reducedMotion';
 import { createReveal, type RevealHandle } from '../utils/reveal';
@@ -1147,22 +1148,10 @@ export function getSceneDefinition(): SceneDefinition | null {
         },
       });
 
-      if (headerEl) {
-        if (reverseInPlace) {
-          tl.to(
-            headerEl,
-            { opacity: 1, y: 0, duration: Math.min(0.35, effectiveInDur), ease: cfg.inEase },
-            0,
-          );
-        } else {
-          tl.fromTo(
-            headerEl,
-            { opacity: 0, y: cfg.headingRiseY * ctx.direction },
-            { opacity: 1, y: 0, duration: Math.min(0.5, inDur), ease: cfg.inEase },
-            0,
-          );
-        }
-      }
+      animateHeadingIn(tl, [headerEl], ctx, {
+        reverseInPlace,
+        maxDuration: effectiveInDur,
+      });
 
       tl.to(
         sceneIntro,
@@ -1228,13 +1217,14 @@ export function getSceneDefinition(): SceneDefinition | null {
         0,
       );
 
-      const fadeEls = [headerEl, educationEl].filter((x): x is HTMLElement => x !== null);
-      if (fadeEls.length > 0) {
+      animateHeadingOut(tl, [headerEl], ctx, { maxDuration: outDur * 0.9 });
+
+      if (educationEl) {
         tl.to(
-          fadeEls,
+          educationEl,
           {
             opacity: 0,
-            duration: outDur * 0.9,
+            duration: outDur * 0.85,
             ease: cfg.outEase,
           },
           0,

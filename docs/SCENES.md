@@ -130,8 +130,9 @@ export interface SceneDefinition {
 5. **Deep Links & History:**
    - On load, `#projects`, `#skills`, `#people` (`#testimonials`), or `#contact` (`#outro`) mounts that scene **immediately** (`instant: true`, `0s` duration + `onActive()`). No hash starts on `hero`.
    - Each completed transition updates the URL hash via `history.replaceState` (preserving query parameters like `?scenes=1&debug=1`, adding zero browser history entries; `hero` clears the hash).
-6. **Focus, `inert`, and Announcements:**
-   - Active header nav link gets `aria-current="page"`.
+6. **Focus, `inert`, Skip-Awareness HUD, and Announcements:**
+   - Active header nav link gets `aria-current="page"` (with an animated `#3DFF8A` bottom bar in `html.scenes`).
+   - Transitions triggered by scroll/touch/keyboard/nav briefly show `#scene-nav-hud` (`src/scenes/sceneNavigatorHud.ts`, strictly scoped under `html.scenes`, zero counters) with a 5-pip position bar and destination arrow/label (`650ms` auto-hide after settle). Consecutive scroll/touch/keyboard redirects that skip intermediate scenes populate a `"Skipped"` row with clickable `↩ {Section}` jump-back chips (`2800ms` auto-hide, paused on hover, dismissed on outside click/modal/resize) and briefly flash skipped header links (`1.1s`).
    - Transitions triggered by keyboard or header navigation move focus to the target scene's heading (`tabindex="-1"`, `preventScroll: true`).
    - `#scene-announcer` (`aria-live="polite"`) announces `"{Section name} section"`.
    - A document `focusin` listener detects programmatic/assistive focus landing inside an inactive scene and triggers a normal animated transition to that scene; standard `Tab` skips inactive scenes because they carry `inert`.
@@ -216,12 +217,14 @@ Viewport split into a 4×4 grid (`16` cells) at `p = 0` (acceptance target: max 
 | `CONFIG.scenes.timing` | `pairOverrides` | `hero↔projects: { out: 1.0, in: 1.2 }` | Per-pair duration overrides |
 | `CONFIG.scenes.timing` | `lockExtra`, `interruptGap`, `wheelRefractoryMs` | `0.5`, `0.04`, `260` | Legacy reference lock (`lockExtra`), mid-`in()` interrupt gap (s), and per-flick refractory window (ms) |
 | `CONFIG.scenes.timing` | `wheelThreshold`, `wheelResetMs` | `30`, `180` | Accumulated `deltaY` px to trigger and `ev.timeStamp`-based gesture pause reset (ms, `450ms` stall-safe guard) |
+| `CONFIG.scenes.heading` | `offsetY`, `inDuration`, `outDuration`, `fastOutDuration`, `stagger`, `inEase`, `outEase` | `28`, `0.45`, `0.35`, `0.24`, `0.06`, `'power2.out'`, `'power2.in'` | Shared directional heading motion (`src/scenes/sceneHeadingMotion.ts`) for Projects, Skills, and Testimonials |
+| `CONFIG.scenes.hud` | `normalHideDelayMs`, `skipHideDelayMs`, `hoverResumeDelayMs`, `inDuration`, `outDuration`, `headerSkipFlashMs` | `650`, `2800`, `1200`, `0.24`, `0.28`, `1100` | `#scene-nav-hud` pill timing & skipped header link flash pulse |
 | `CONFIG.scenes.hero` | `assembleDuration`, `disperseDuration`, `speechStartProgress`, `outTextDuration`, `outLiftY`, `hintFadeDuration`, `inEase`, `outEase` | `1.4`, `1.4`, `0.6`, `0.55`, `24`, `0.3`, `'power2.out'`, `'power2.out'` | Hero transition & speech handoff tuning |
-| `CONFIG.scenes.projects` | `headingInDuration`, `headingRiseY`, `headingStagger`, `headingOutDuration` | `0.4`, `24`, `0.08`, `0.45` | Projects empty-stage heading entrance & exit fade |
+| `CONFIG.scenes.projects` | `headingInDuration` | `0.4` | Delay before right-to-left box spawn starts after empty-stage heading entrance |
 | `CONFIG.scenes.projects` | `spawnStaggerSec`, `spawnFadeSec`, `spawnScaleFrom`, `inDecelDurationSec`, `inStartSpeedWidthRatio` | `0.18`, `0.25`, `0.85`, `1.6`, `0.47` | Projects right-to-left box spawn & deceleration into normal flow |
 | `CONFIG.scenes.projects` | `closeBeforeExitMaxSec`, `cardReturnSpeedupSec`, `outAccelDurationSec`, `outAccelCapSec`, `outEndSpeedWidthRatio` | `0.58`, `0.45`, `0.9`, `1.4`, `1.8` | Projects parallel open-card close & accelerating left exit |
 | `CONFIG.scenes.skills` | `inDuration`, `outDuration`, `introRadiusMin`, `introChipScaleMin`, `chipStaggerSpread`, `educationInDuration`, `educationInDelay` | `1.0`, `0.6`, `0.25`, `0.6`, `0.4`, `0.5`, `0.4` | Skill sphere single-`intro` expansion/contraction & education fade |
-| `CONFIG.scenes.people` | `inDuration`, `outDuration`, `headingRiseY`, `stripInOffsetY`, `stripOutOffsetY`, `cardCenterStaggerSec`, `inEase`, `outEase` | `0.9`, `0.45`, `90`, `90`, `130`, `0.06`, `'power3.out'`, `'power2.in'` | Direction-aware Testimonials coverflow enter/exit |
+| `CONFIG.scenes.people` | `inDuration`, `outDuration`, `stripInOffsetY`, `stripOutOffsetY`, `cardCenterStaggerSec`, `inEase`, `outEase` | `0.9`, `0.45`, `90`, `130`, `0.06`, `'power3.out'`, `'power2.in'` | Direction-aware Testimonials coverflow strip enter/exit (heading decoupled via `CONFIG.scenes.heading`) |
 | `CONFIG.scenes.outro` | `assembleDuration`, `disperseDuration`, `speechStartProgress`, `outTextDuration`, `outLiftY`, `inEase`, `outEase` | `1.4`, `1.4`, `0.85`, `0.55`, `16`, `'power2.out'`, `'power2.out'` | Outro assembly, speech trigger, and dust disperse |
 | `CONFIG.pixels` | `assembleDurationSec`, `disperseDurationSec` | `1.4`, `1.4` | Default PixelField API transition durations |
 | `CONFIG.pixels` | `sceneMaxDelayK`, `sceneDelayRadialWeight`, `sceneDelayNoiseWeight`, `disperseOrder` | `0.45`, `0.55`, `0.45`, `'reverse'` | Local progress spread `K`, dust delay weights, and disperse order |

@@ -380,6 +380,23 @@ export const CONFIG = {
   // Controlled full-page section transitions (default on for desktop fine-pointer; ?scroll=1 restores native scroll).
   scenes: {
     enabled: true,
+    heading: {
+      offsetY: 28,
+      inDuration: 0.45,
+      outDuration: 0.35,
+      fastOutDuration: 0.24,
+      stagger: 0.06,
+      inEase: 'power2.out',
+      outEase: 'power2.in',
+    },
+    hud: {
+      normalHideDelayMs: 650,
+      skipHideDelayMs: 2800,
+      hoverResumeDelayMs: 1200,
+      inDuration: 0.24,
+      outDuration: 0.28,
+      headerSkipFlashMs: 1100,
+    },
     timing: {
       out: 0.8,
       gap: 0.1,
@@ -407,9 +424,6 @@ export const CONFIG = {
     },
     projects: {
       headingInDuration: 0.4,
-      headingRiseY: 24,
-      headingStagger: 0.08,
-      headingOutDuration: 0.45,
       // G3 empty-to-row entrance: heading fades in (0.4s), then boxes spawn from right fade zone & decelerate over T=1.6s.
       spawnStaggerSec: 0.18,
       spawnFadeSec: 0.25,
@@ -432,7 +446,6 @@ export const CONFIG = {
       introRadiusMin: 0.25,
       introChipScaleMin: 0.6,
       chipStaggerSpread: 0.4,
-      headingRiseY: 24,
       educationRiseY: 18,
       educationInDuration: 0.5,
       educationInDelay: 0.4,
@@ -443,7 +456,6 @@ export const CONFIG = {
       // G5: direction-aware rise/descend (+90px/-90px in 0.9s power3.out; -130px/+130px out 0.45s power2.in).
       inDuration: 0.9,
       outDuration: 0.45,
-      headingRiseY: 90,
       stripInOffsetY: 90,
       stripOutOffsetY: 130,
       cardCenterStaggerSec: 0.06,

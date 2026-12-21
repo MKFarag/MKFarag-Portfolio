@@ -4,6 +4,7 @@ import { Observer } from 'gsap/Observer';
 import { CONFIG } from '../config';
 import { CONTENT } from '../content';
 import * as pixelEngine from '../engine/pixelEngine';
+import { createSceneNavigatorHud } from './sceneNavigatorHud';
 import type {
   SceneDefinition,
   SceneId,
@@ -90,6 +91,10 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
   let isTabHidden = document.hidden;
   let modalBlocked = options.isModalOpen();
 
+  // Skip-awareness burst tracking across consecutive scroll/key redirects
+  let burstOriginIndex: number | null = null;
+  const burstSkippedSet = new Set<SceneId>();
+
   // Wheel / trackpad inertia normalization state
   let wheelAccum = 0;
   let wheelGestureLocked = false;
@@ -127,6 +132,44 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
 
   function findSceneIndex(id: SceneId): number {
     return scenes.findIndex((s) => s.id === id);
+  }
+
+  function isUserScrollOrKeySource(source: TransitionSource): boolean {
+    return source === 'wheel' || source === 'touch' || source === 'keyboard';
+  }
+
+  function addIntermediateScenes(fromIdx: number, toIdx: number): void {
+    const step = toIdx > fromIdx ? 1 : -1;
+    for (let i = fromIdx + step; i !== toIdx; i += step) {
+      const id = scenes[i]?.id;
+      if (id) burstSkippedSet.add(id);
+    }
+  }
+
+  function getOrderedSkippedIds(excludeId: SceneId, direction: 1 | -1): SceneId[] {
+    const originId = burstOriginIndex !== null ? scenes[burstOriginIndex]?.id : undefined;
+    const ids: SceneId[] = [];
+    if (direction === 1) {
+      for (let i = 0; i < scenes.length; i++) {
+        const id = scenes[i]!.id;
+        if (burstSkippedSet.has(id) && id !== excludeId && id !== originId) {
+          ids.push(id);
+        }
+      }
+    } else {
+      for (let i = scenes.length - 1; i >= 0; i--) {
+        const id = scenes[i]!.id;
+        if (burstSkippedSet.has(id) && id !== excludeId && id !== originId) {
+          ids.push(id);
+        }
+      }
+    }
+    return ids;
+  }
+
+  function resetSkipBurst(): void {
+    burstOriginIndex = null;
+    burstSkippedSet.clear();
   }
 
   function getActiveLoops(): readonly string[] {
@@ -312,6 +355,9 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
     updateHeaderCurrent(toScene.id);
     syncUrlHash(toScene);
     announceScene(toScene);
+    const hasSkipped = getOrderedSkippedIds(toScene.id, 1).length > 0;
+    navHud.onTransitionSettled({ toId: toScene.id, hasSkipped });
+    resetSkipBurst();
     toScene.onActive();
 
     if (source === 'keyboard' || source === 'nav') {
@@ -367,6 +413,21 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
     // Quietly preload lazy chunks (e.g., Three.js for Projects) without changing visibility or touching DOM motion.
     initialToScene.prepare?.();
     updateHeaderCurrent(initialToScene.id);
+
+    if (!fastInterrupt) {
+      burstOriginIndex = currentIndex;
+      burstSkippedSet.clear();
+      if (isUserScrollOrKeySource(source)) {
+        addIntermediateScenes(currentIndex, targetIndex);
+      }
+    }
+    burstSkippedSet.delete(initialToScene.id);
+    const skippedIds = isUserScrollOrKeySource(source)
+      ? getOrderedSkippedIds(initialToScene.id, direction)
+      : [];
+    if (source !== 'deeplink' && source !== 'api') {
+      navHud.showTransition({ direction, toId: initialToScene.id, skippedIds });
+    }
 
     // G1 & G6: Leaving scene stays visible & animating (pointer-events none only); incoming scene stays strictly hidden until in() starts.
     setSceneLeavingDom(fromScene);
@@ -583,6 +644,8 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
 
     // Snap pixel field cleanly to target scene's resting progress.
     pixelEngine.setProgress(toScene.hasPortrait ? 1 : 0);
+    navHud.hideImmediate();
+    resetSkipBurst();
 
     if (state === 'transitioning') {
       finalizeTransition(fromScene, toScene, targetIdx, source, performance.now() - transitionStartMs);
@@ -605,12 +668,14 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
         const fromScene = scenes[activeFromIndex]!;
         if (targetIndex !== activeFromIndex) {
           // Subcase 2a: Retarget directly to the newest scene without showing the old target.
+          const prevTargetIdx = activeTargetIndex;
           const newTo = scenes[targetIndex]!;
           activeTargetIndex = targetIndex;
           activeSource = source;
+          const dir: 1 | -1 = targetIndex > activeFromIndex ? 1 : -1;
           const pair = getPairTiming(fromScene.id, newTo.id);
           activeCtx = {
-            direction: targetIndex > activeFromIndex ? 1 : -1,
+            direction: dir,
             fromId: fromScene.id,
             toId: newTo.id,
             outDuration: activeCtx?.outDuration ?? pair.outDur,
@@ -618,8 +683,26 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
             instant: false,
             fastInterrupt: activeCtx?.fastInterrupt,
           };
+          if (isUserScrollOrKeySource(source)) {
+            if (prevTargetIdx >= 0 && prevTargetIdx !== activeFromIndex) {
+              burstSkippedSet.add(scenes[prevTargetIdx]!.id);
+              addIntermediateScenes(prevTargetIdx, targetIndex);
+            } else {
+              addIntermediateScenes(activeFromIndex, targetIndex);
+            }
+            burstSkippedSet.delete(newTo.id);
+          } else {
+            burstSkippedSet.clear();
+          }
           newTo.prepare?.();
           updateHeaderCurrent(newTo.id);
+          if (source !== 'deeplink' && source !== 'api') {
+            navHud.showTransition({
+              direction: dir,
+              toId: newTo.id,
+              skippedIds: isUserScrollOrKeySource(source) ? getOrderedSkippedIds(newTo.id, dir) : [],
+            });
+          }
 
           const prevResolve = activeTransitionResolve;
           return new Promise<void>((resolve) => {
@@ -630,6 +713,12 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
         }
 
         // Subcase 2b: Reversing back to the leaving scene.
+        burstSkippedSet.clear();
+        const revDir: 1 | -1 = (activeCtx?.direction ?? 1) === 1 ? -1 : 1;
+        if (source !== 'deeplink' && source !== 'api') {
+          navHud.showTransition({ direction: revDir, toId: fromScene.id, skippedIds: [] });
+        }
+
         if (
           activePhase === 'out' &&
           (fromScene.id === 'hero' || fromScene.id === 'outro' || fromScene.id === 'skills')
@@ -640,7 +729,7 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
         activeTargetIndex = activeFromIndex;
         activeSource = source;
         activeCtx = {
-          direction: (activeCtx?.direction ?? 1) === 1 ? -1 : 1,
+          direction: revDir,
           fromId: fromScene.id,
           toId: fromScene.id,
           outDuration: activeCtx?.outDuration,
@@ -662,6 +751,18 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
       }
 
       // Case 3: Incoming scene is mid-in() -> interrupt cleanly and fast-exit it toward the new target.
+      const interruptedIdx = activeTargetIndex;
+      if (isUserScrollOrKeySource(source)) {
+        if (targetIndex !== activeFromIndex && interruptedIdx >= 0) {
+          burstSkippedSet.add(scenes[interruptedIdx]!.id);
+          addIntermediateScenes(interruptedIdx, targetIndex);
+        }
+        burstSkippedSet.delete(scenes[targetIndex]!.id);
+      } else {
+        burstSkippedSet.clear();
+        burstOriginIndex = interruptedIdx;
+      }
+
       if (activeInTl) {
         activeInTl.eventCallback('onComplete', null);
         activeInTl.kill();
@@ -671,7 +772,7 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
       activeTransitionResolve = null;
       prevResolve?.();
 
-      currentIndex = activeTargetIndex;
+      currentIndex = interruptedIdx;
       return startTransition(targetIndex, source, true);
     }
 
@@ -918,6 +1019,13 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
   document.documentElement.classList.add('scenes');
   window.scrollTo(0, 0);
 
+  const navHud = createSceneNavigatorHud({
+    scenes,
+    onJumpToScene: (id) => {
+      void goTo(id, 'nav');
+    },
+  });
+
   for (const scene of scenes) {
     scene.mount();
     setSceneHidden(scene);
@@ -979,6 +1087,7 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
       if (open) {
         observer.disable();
         resetWheelState();
+        navHud.hideImmediate();
       } else if (!isDestroyed) {
         observer.enable();
       }
@@ -1017,6 +1126,8 @@ export function createSceneManager(options: SceneManagerOptions): SceneManager {
       document.removeEventListener('focusin', handleFocusIn);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('resize', handleWindowResizeImmediate);
+      navHud.destroy();
+      resetSkipBurst();
       announcerEl.remove();
 
       for (const scene of scenes) {
