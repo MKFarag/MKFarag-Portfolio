@@ -946,7 +946,10 @@ export function init(): void {
   orderedSkills.forEach((skill, idx) => {
     const li = document.createElement('li');
     li.className = skill.highlight ? 'skill-chip skill-chip--highlighted' : 'skill-chip';
-    li.textContent = skill.label;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'skill-chip__label';
+    labelSpan.textContent = skill.label;
+    li.appendChild(labelSpan);
     li.dataset.chipIndex = String(idx);
     li.tabIndex = 0;
 

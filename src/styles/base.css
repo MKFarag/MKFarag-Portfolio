@@ -41,8 +41,8 @@ html.is-modal-open body {
 }
 
 ::selection {
-  background-color: var(--color-accent);
-  color: var(--color-bg);
+  background-color: rgba(110, 168, 255, 0.34);
+  color: #ffffff;
 }
 
 a {
@@ -70,8 +70,8 @@ ol {
   left: 1rem;
   z-index: var(--z-skip);
   padding: 0.75rem 1rem;
-  background-color: var(--color-accent);
-  color: var(--color-bg);
+  background: var(--color-accent-btn-gradient);
+  color: #ffffff;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 700;

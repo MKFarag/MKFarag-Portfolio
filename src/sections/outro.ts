@@ -45,6 +45,7 @@ let currentFaceProgress = 0;
 let hasSpokenOnce = false;
 let isCtaVisible = false;
 let lastScrollAtMs = performance.now();
+let lastScrollY = 0;
 let stillTimer: number | null = null;
 let ctaTween: gsap.core.Tween | null = null;
 
@@ -295,6 +296,7 @@ export function init(): void {
   hasSpokenOnce = false;
   isCtaVisible = false;
   lastScrollAtMs = performance.now();
+  lastScrollY = window.scrollY;
 
   const reduced = prefersReducedMotion();
 
@@ -399,10 +401,13 @@ export function init(): void {
 
     handleWindowScroll = (): void => {
       if (isSceneMode) return;
-      lastScrollAtMs = performance.now();
+      const curY = window.scrollY;
+      const movedPx = Math.abs(curY - lastScrollY);
       const liveP = getLiveScrollProgress();
 
       if (liveP < CONFIG.outro.speechCancelFaceProgress) {
+        lastScrollY = curY;
+        lastScrollAtMs = performance.now();
         if (speech?.getState() !== 'idle' || isCtaVisible) {
           cancelOutroSpeech();
         } else {
@@ -411,6 +416,14 @@ export function init(): void {
         return;
       }
 
+      // Ignore Lenis's tiny sub-pixel settle tail so Contact nav jumps start speaking promptly.
+      if (movedPx < 1.5) {
+        scheduleStillSpeechCheck();
+        return;
+      }
+
+      lastScrollY = curY;
+      lastScrollAtMs = performance.now();
       if (stillTimer !== null) {
         cancelStillTimer();
       }

@@ -942,21 +942,37 @@ function drawCardFace(card: CardRuntime, force = false): void {
       const bw = Math.ceil(labelW + 28);
 
       if (isBtnHover) {
-        ctx.fillStyle = isLive ? ACCENT : ACCENT_DIM;
+        if (isLive) {
+          const btnFill = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+          btnFill.addColorStop(0, '#6d28d9');
+          btnFill.addColorStop(0.52, '#9333ea');
+          btnFill.addColorStop(1, '#db2777');
+          ctx.fillStyle = btnFill;
+        } else {
+          ctx.fillStyle = ACCENT_DIM;
+        }
         ctx.fillRect(bx, by, bw, bh);
       }
 
-      ctx.strokeStyle = isLive || isBtnHover ? ACCENT : 'rgba(242, 242, 242, 0.42)';
+      if (isLive || isBtnHover) {
+        ctx.strokeStyle = createAccentGradient(ctx, bx, bx + bw, 1);
+      } else {
+        ctx.strokeStyle = 'rgba(242, 242, 242, 0.42)';
+      }
       ctx.lineWidth = isBtnHover ? 2 : 1.5;
       ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
-      ctx.fillStyle = isBtnHover
-        ? isLive
-          ? '#050505'
-          : ACCENT
-        : isLive
-          ? ACCENT
-          : '#F2F2F2';
+      if (isBtnHover && isLive) {
+        ctx.fillStyle = '#FFFFFF';
+      } else if (isLive || isBtnHover) {
+        const textGrad = ctx.createLinearGradient(bx + 12, 0, bx + bw - 12, 0);
+        textGrad.addColorStop(0, '#38e8ff');
+        textGrad.addColorStop(0.52, '#8b8cff');
+        textGrad.addColorStop(1, '#d05cff');
+        ctx.fillStyle = textGrad;
+      } else {
+        ctx.fillStyle = '#F2F2F2';
+      }
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(label, bx + bw * 0.5, by + bh * 0.5 + 1);
