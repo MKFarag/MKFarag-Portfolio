@@ -143,8 +143,8 @@ function renderChrome(): void {
     logo.className = 'site-brand__logo';
     logo.src = '/logo-dark.png';
     logo.alt = CONTENT.identity.brand;
-    logo.width = 60;
-    logo.height = 28;
+    logo.width = 77;
+    logo.height = 36;
     logo.decoding = 'async';
     mark.appendChild(logo);
 

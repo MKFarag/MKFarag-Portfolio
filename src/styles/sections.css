@@ -40,7 +40,7 @@
 
 .site-brand__logo {
   display: block;
-  height: 28px;
+  height: 36px;
   width: auto;
   object-fit: contain;
 }
@@ -2788,7 +2788,7 @@
   }
 
   .site-brand__logo {
-    height: clamp(19px, 5.2vw, 23px);
+    height: clamp(23px, 6.2vw, 28px);
   }
 
   .site-brand__meta {
