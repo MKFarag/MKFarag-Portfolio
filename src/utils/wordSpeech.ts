@@ -364,7 +364,15 @@ export function createWordSpeechController(
       };
 
       if (document.fonts && document.fonts.ready) {
-        void document.fonts.ready.then(schedule);
+        let scheduled = false;
+        const runOnce = (): void => {
+          if (scheduled) return;
+          scheduled = true;
+          window.clearTimeout(fallbackTimer);
+          schedule();
+        };
+        const fallbackTimer = window.setTimeout(runOnce, 1200);
+        void document.fonts.ready.then(runOnce);
       } else {
         schedule();
       }

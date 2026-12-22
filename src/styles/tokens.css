@@ -25,6 +25,9 @@
   --color-accent: #bc5cff;
   --color-accent-dim: rgba(188, 92, 255, 0.14);
   --color-accent-soft: rgba(188, 92, 255, 0.48);
+  /* Exact cyan sampled from the M/K slash in the official MKF logo */
+  --color-logo-cyan: #00d5fe;
+  --color-logo-cyan-glow: rgba(0, 213, 254, 0.52);
   --color-accent-grad-start: #2df0ff;
   --color-accent-grad-mid: #b44cff;
   --color-accent-grad-end: #ff3ea5;

@@ -31,6 +31,7 @@ let hasSpokenInScene = false;
 let speechTriggeredThisSceneIn = false;
 let awaitingOriginForSceneSpeech = false;
 let hasSpeechOrigin = false;
+let originFallbackCall: gsap.core.Tween | null = null;
 let sceneHintTween: gsap.core.Tween | null = null;
 
 const SCENE_NAV_KEYS = new Set([
@@ -104,10 +105,18 @@ export function onWordSpeak(
   speech?.setHandlers(onSpeak, onClear);
 }
 
+function cancelOriginFallback(): void {
+  originFallbackCall?.kill();
+  originFallbackCall = null;
+}
+
 export function setSpeechOrigin(x: number, y: number): void {
   cachedOriginX = x;
   cachedOriginY = y;
   hasSpeechOrigin = x > 0 || y > 0;
+  if (hasSpeechOrigin) {
+    cancelOriginFallback();
+  }
   speech?.setOrigin(x, y);
   if (isSceneMode && awaitingOriginForSceneSpeech && hasSpeechOrigin) {
     tryTriggerSceneSpeech();
@@ -124,8 +133,29 @@ function tryTriggerSceneSpeech(): void {
   if (pixelEngine.getProgress() < CONFIG.scenes.hero.speechStartProgress) return;
   if (!hasSpeechOrigin) {
     awaitingOriginForSceneSpeech = true;
+    // Never leave the Hero blank forever if portrait.png is slow or fails to load.
+    if (originFallbackCall === null) {
+      originFallbackCall = gsap.delayedCall(1.8, () => {
+        originFallbackCall = null;
+        if (!isSceneMode || !speech || speechTriggeredThisSceneIn || !awaitingOriginForSceneSpeech) {
+          return;
+        }
+        const fx = Math.round(window.innerWidth * 0.62);
+        const fy = Math.round(window.innerHeight * 0.56);
+        cachedOriginX = fx;
+        cachedOriginY = fy;
+        hasSpeechOrigin = true;
+        speech.setOrigin(fx, fy);
+        awaitingOriginForSceneSpeech = false;
+        speechTriggeredThisSceneIn = true;
+        const mode: SpeechMode = hasSpokenInScene ? 'replay' : 'initial';
+        hasSpokenInScene = true;
+        speech.start(mode, 0);
+      });
+    }
     return;
   }
+  cancelOriginFallback();
   awaitingOriginForSceneSpeech = false;
   speechTriggeredThisSceneIn = true;
   const mode: SpeechMode = hasSpokenInScene ? 'replay' : 'initial';
@@ -419,6 +449,7 @@ export function getSceneDefinition(): SceneDefinition | null {
       isSceneActive = false;
       speechTriggeredThisSceneIn = false;
       awaitingOriginForSceneSpeech = false;
+      cancelOriginFallback();
       cancelPendingReplay();
       killSceneHintTween();
       speech?.resetUnspoken();
@@ -474,6 +505,7 @@ export function update(progress: number): void {
 }
 
 export function destroy(): void {
+  cancelOriginFallback();
   cancelPendingReplay();
   killSceneHintTween();
   speech?.destroy();

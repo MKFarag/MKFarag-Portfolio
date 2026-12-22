@@ -249,7 +249,7 @@ export const CONFIG = {
       selectedReadingRotY: 0.16,
       selectedRotX: 0.34,
       // Lid & staggered archive folder tabs
-      lidHoverRad: -0.13,
+      lidHoverRad: -0.22,
       lidOpenOvershootRad: -2.042, // -117deg
       lidOpenRestRad: -1.955, // -112deg
       lidOpenDurationSec: 0.62,

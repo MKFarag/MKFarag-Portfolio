@@ -32,7 +32,7 @@ export const CONTENT = {
     cvDownloadName: 'Mohamed_Khaled_CV.pdf',
   },
   meta: {
-    title: 'Mohamed Khaled — Software Engineer | MKFarag',
+    title: 'MKFarag — Software Engineer',
     description:
       'Software Engineer building web apps, RESTful APIs, and integration & automation systems. Based in Egypt.',
     canonicalUrl: 'https://mkfarag.vercel.app/',

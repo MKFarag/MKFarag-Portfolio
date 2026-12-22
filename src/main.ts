@@ -134,16 +134,21 @@ function renderChrome(): void {
     const brand = document.createElement('a');
     brand.className = 'site-brand';
     brand.href = '#hero';
+    brand.setAttribute('aria-label', `${CONTENT.identity.brand} — ${CONTENT.identity.title}`);
 
     const mark = document.createElement('span');
     mark.className = 'site-brand__mark';
-    mark.textContent = CONTENT.identity.brand;
 
-    const meta = document.createElement('span');
-    meta.className = 'site-brand__meta';
-    meta.textContent = CONTENT.identity.title;
+    const logo = document.createElement('img');
+    logo.className = 'site-brand__logo';
+    logo.src = '/logo-dark.png';
+    logo.alt = CONTENT.identity.brand;
+    logo.width = 60;
+    logo.height = 28;
+    logo.decoding = 'async';
+    mark.appendChild(logo);
 
-    brand.append(mark, meta);
+    brand.append(mark);
 
     const nav = document.createElement('nav');
     nav.className = 'site-nav';
@@ -538,28 +543,43 @@ function init(): void {
       document.documentElement.classList.add('scenes');
     }
 
-    void import('./scenes/sceneManager').then((mod) => {
-      sceneModeBooting = false;
-      if (isDestroyed) return;
+    void import('./scenes/sceneManager')
+      .then((mod) => {
+        sceneModeBooting = false;
+        if (isDestroyed) return;
 
-      // Use gsap.matchMedia so crossing breakpoints or toggling reduced motion tears down one mode and builds the other cleanly.
-      sceneMatchMedia = gsap.matchMedia();
-      sceneMatchMedia.add(
-        {
-          isSceneEligible: SCENE_MEDIA_QUERY,
-          always: '(min-width: 0px)',
-        },
-        (context) => {
-          const runtimeSwitch = hasMountedOnce;
-          hasMountedOnce = true;
-          if (context.conditions?.isSceneEligible) {
-            return mountSceneMode(mod.createSceneManager);
+        // Use gsap.matchMedia so crossing breakpoints or toggling reduced motion tears down one mode and builds the other cleanly.
+        sceneMatchMedia = gsap.matchMedia();
+        sceneMatchMedia.add(
+          {
+            isSceneEligible: SCENE_MEDIA_QUERY,
+            always: '(min-width: 0px)',
+          },
+          (context) => {
+            const runtimeSwitch = hasMountedOnce;
+            hasMountedOnce = true;
+            if (context.conditions?.isSceneEligible) {
+              return mountSceneMode(mod.createSceneManager);
+            }
+            document.documentElement.classList.remove('scenes');
+            return mountLegacyMode(runtimeSwitch);
+          },
+        );
+      })
+      .catch((error: unknown) => {
+        console.error('Failed to load sceneManager; falling back to scroll mode.', error);
+        sceneModeBooting = false;
+        if (isDestroyed) return;
+        document.documentElement.classList.remove('scenes');
+        mountLegacyMode(false);
+        if (!hasStartedLegacyIntro) {
+          hasStartedLegacyIntro = true;
+          if (portraitLoaded) {
+            playIntroAssembly();
           }
-          document.documentElement.classList.remove('scenes');
-          return mountLegacyMode(runtimeSwitch);
-        },
-      );
-    });
+          hero.startSpeech();
+        }
+      });
   } else {
     mountLegacyMode(false);
   }
@@ -575,7 +595,19 @@ function init(): void {
   }
 
   void sampleAndApplyPortrait(window.innerWidth, window.innerHeight).then((loaded) => {
-    if (!loaded || isDestroyed) return;
+    if (isDestroyed) return;
+    if (!loaded) {
+      // Ensure Hero text still appears even if portrait.png fails to load transiently.
+      const fallbackX = Math.round(window.innerWidth * 0.62);
+      const fallbackY = Math.round(window.innerHeight * 0.56);
+      hero.setSpeechOrigin(fallbackX, fallbackY);
+      outro.setSpeechOrigin(fallbackX, fallbackY);
+      if (isLegacyModeActive && !hasStartedLegacyIntro && sceneManager === null && !sceneModeBooting) {
+        hasStartedLegacyIntro = true;
+        hero.startSpeech();
+      }
+      return;
+    }
     portraitLoaded = true;
     if (isLegacyModeActive && !hasStartedLegacyIntro && sceneManager === null && !sceneModeBooting) {
       hasStartedLegacyIntro = true;

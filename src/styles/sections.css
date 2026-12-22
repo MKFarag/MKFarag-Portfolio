@@ -8,19 +8,7 @@
   background-color: color-mix(in srgb, var(--bg) 88%, transparent);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border-bottom: none;
-}
-
-.site-header::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: var(--color-accent-gradient-soft);
-  opacity: 0.72;
-  pointer-events: none;
+  border-bottom: 1px solid var(--color-border);
 }
 
 .site-header__inner {
@@ -34,7 +22,7 @@
   display: inline-flex;
   align-items: center;
   min-height: 44px;
-  gap: 0.625rem;
+  gap: 0.75rem;
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   font-weight: 700;
@@ -45,19 +33,21 @@
 .site-brand__mark {
   display: inline-flex;
   align-items: center;
-  padding: 0.28rem 0.6rem;
-  border: 1px solid transparent;
-  border-image: var(--color-accent-gradient) 1;
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  font-size: var(--text-xs);
-  letter-spacing: 0.06em;
-  line-height: 1;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.26))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.3));
+  line-height: 0;
+  filter: drop-shadow(0 0 8px rgba(45, 240, 255, 0.14));
+  transition: filter 200ms ease, transform 200ms ease;
+}
+
+.site-brand__logo {
+  display: block;
+  height: 28px;
+  width: auto;
+  object-fit: contain;
+}
+
+.site-brand:hover .site-brand__mark {
+  filter: drop-shadow(0 0 10px rgba(45, 240, 255, 0.34))
+    drop-shadow(0 0 14px rgba(180, 76, 255, 0.28));
 }
 
 .site-brand__meta {
@@ -206,10 +196,10 @@
 .hero__scroll-dot {
   width: var(--px);
   height: var(--px);
-  background: var(--color-accent-text-gradient);
+  background: var(--color-logo-cyan);
   box-shadow:
-    0 0 6px rgba(56, 232, 255, 0.45),
-    0 0 8px rgba(180, 76, 255, 0.5);
+    0 0 6px var(--color-logo-cyan-glow),
+    0 0 10px rgba(0, 213, 254, 0.28);
 }
 
 /* Projects / Click-Driven 3D Open-Top Card Box (normal scrolling section, NO pin) */
@@ -991,12 +981,13 @@
 }
 
 .shelf-back-btn:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-color: transparent;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
+  box-shadow: 0 0 12px rgba(0, 213, 254, 0.22);
   color: transparent;
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
@@ -1036,12 +1027,13 @@
 }
 
 .carousel-arrow:hover:not(:disabled) {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-color: transparent;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
+  box-shadow: 0 0 12px rgba(0, 213, 254, 0.22);
   color: transparent;
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
@@ -1112,12 +1104,13 @@
 }
 
 .shelf-card-btn--repo:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  box-shadow: 0 0 12px rgba(0, 213, 254, 0.2);
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.22))
     drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
@@ -1319,6 +1312,25 @@
   touch-action: none;
 }
 
+/* Soft understated atmospheric halo giving the 3D skill sphere depth against #050505 */
+.skills__sphere::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: min(82%, 640px);
+  aspect-ratio: 1 / 1;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgba(180, 76, 255, 0.085) 0%,
+    rgba(45, 240, 255, 0.04) 44%,
+    transparent 74%
+  );
+  pointer-events: none;
+}
+
 @media (min-width: 768px) {
   .skills__stage {
     min-height: clamp(460px, 74vmin, 1040px);
@@ -1329,7 +1341,7 @@
   }
 }
 
-/* Upright billboard pixel-notched skill chips (var(--surface), grayscale only; accent on hover/tap) */
+/* Upright billboard pixel-notched skill chips — calm dark slate matching Projects & Testimonials */
 .skill-chip {
   position: absolute;
   left: 50%;
@@ -1337,10 +1349,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0.36rem 0.72rem;
-  background-color: var(--chip-bg, var(--surface));
-  border: 1px solid var(--chip-reg-border, var(--border));
-  color: var(--chip-reg-color, var(--muted));
+  padding: 0.38rem 0.76rem;
+  background-color: #141319;
+  border: 1px solid rgba(242, 242, 242, 0.14);
+  color: #b8b5c2;
+  box-shadow:
+    inset 0 1px 0 rgba(242, 242, 242, 0.07),
+    0 6px 18px rgba(0, 0, 0, 0.4);
   font-family: var(--font-mono);
   font-size: var(--chip-reg-size, 12px);
   font-weight: var(--chip-reg-weight, 400);
@@ -1349,7 +1364,11 @@
   white-space: nowrap;
   cursor: pointer;
   will-change: transform, opacity;
-  transition: border-color 140ms ease, color 140ms ease;
+  transition:
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
 }
 
 /* Pixel-notched corner ticks matching the project cards */
@@ -1360,31 +1379,34 @@
   width: 5px;
   height: 5px;
   pointer-events: none;
-  transition: border-color 140ms ease;
+  transition: border-color 180ms ease;
 }
 
 .skill-chip::before {
   top: -1px;
   left: -1px;
-  border-top: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
-  border-left: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--ink) 26%, transparent);
 }
 
 .skill-chip::after {
   right: -1px;
   bottom: -1px;
-  border-right: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
-  border-bottom: 1px solid color-mix(in srgb, var(--ink) 24%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
-/* Highlighted core skills: inverted solid var(--ink) fill, var(--bg) bold 14px text, no border at rest */
+/* Highlighted core skills: inverted solid var(--ink) fill, var(--bg) bold 14px text, soft depth halo */
 .skill-chip--highlighted {
-  padding: 0.5rem 0.95rem;
+  padding: 0.5rem 0.96rem;
   background-color: var(--chip-hl-bg, var(--ink));
-  border: 1px solid transparent;
+  border: 1px solid rgba(255, 255, 255, 0.2);
   color: var(--chip-hl-color, var(--bg));
   font-size: var(--chip-hl-size, 14px);
   font-weight: var(--chip-hl-weight, 700);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.55),
+    0 0 18px rgba(180, 76, 255, 0.14);
 }
 
 .skill-chip--highlighted::before,
@@ -1392,16 +1414,18 @@
   border-color: transparent;
 }
 
-/* Hover / tap / keyboard focus: neon gradient border & sky-blue -> neon-purple label text */
+/* Hover / tap / keyboard focus: crisp logo-cyan single border + matching corner ticks */
 .skill-chip--hovered,
 .skill-chip:focus-visible {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  background-color: #141920;
+  border-color: color-mix(in srgb, var(--color-logo-cyan) 72%, transparent);
   color: var(--color-text);
   outline: none;
   box-shadow:
-    0 0 10px rgba(56, 232, 255, 0.2),
-    0 0 16px rgba(180, 76, 255, 0.3);
+    inset 0 1px 0 rgba(242, 242, 242, 0.12),
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 24%, transparent),
+    0 10px 24px rgba(0, 0, 0, 0.5),
+    0 0 14px rgba(0, 213, 254, 0.2);
 }
 
 .skill-chip--hovered .skill-chip__label,
@@ -1413,16 +1437,28 @@
   -webkit-text-fill-color: transparent;
 }
 
-/* Keep inverted solid fill & dark text on highlighted chips while showing neon gradient border */
+.skill-chip--hovered::before,
+.skill-chip:focus-visible::before {
+  border-top-color: var(--color-logo-cyan);
+  border-left-color: var(--color-logo-cyan);
+}
+
+.skill-chip--hovered::after,
+.skill-chip:focus-visible::after {
+  border-right-color: color-mix(in srgb, var(--color-logo-cyan) 65%, var(--ink) 25%);
+  border-bottom-color: color-mix(in srgb, var(--color-logo-cyan) 65%, var(--ink) 25%);
+}
+
+/* Keep inverted solid fill & dark text on highlighted chips while showing sleek cyan glow ring */
 .skill-chip--highlighted.skill-chip--hovered,
 .skill-chip--highlighted:focus-visible {
   background-color: var(--chip-hl-bg, var(--ink));
   color: var(--chip-hl-color, var(--bg));
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
   box-shadow:
-    0 0 12px rgba(56, 232, 255, 0.25),
-    0 0 20px rgba(180, 76, 255, 0.35);
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 36%, transparent),
+    0 10px 26px rgba(0, 0, 0, 0.56),
+    0 0 20px rgba(0, 213, 254, 0.26);
 }
 
 .skill-chip--highlighted.skill-chip--hovered .skill-chip__label,
@@ -1432,10 +1468,10 @@
   -webkit-text-fill-color: var(--chip-hl-color, var(--bg));
 }
 
-.skill-chip--hovered::before,
-.skill-chip--hovered::after,
-.skill-chip:focus-visible::before,
-.skill-chip:focus-visible::after {
+.skill-chip--highlighted.skill-chip--hovered::before,
+.skill-chip--highlighted.skill-chip--hovered::after,
+.skill-chip--highlighted:focus-visible::before,
+.skill-chip--highlighted:focus-visible::after {
   border-color: transparent;
 }
 
@@ -1626,9 +1662,9 @@
 }
 
 .testimonial-card:hover {
-  border-color: color-mix(in srgb, var(--color-accent) 48%, transparent);
+  border-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 16%);
   box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--ink) 8%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 10%, transparent),
     0 16px 40px color-mix(in srgb, var(--bg) 62%, transparent);
 }
 
@@ -1642,8 +1678,12 @@
 }
 
 .testimonial-card:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 3px;
+  outline: none;
+  border-color: color-mix(in srgb, var(--color-logo-cyan) 76%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 12%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 28%, transparent),
+    0 16px 40px color-mix(in srgb, var(--bg) 62%, transparent);
 }
 
 /* Inset pixel-notched corners matching the Spotlight card */
@@ -1672,15 +1712,17 @@
 }
 
 .testimonial-card--center::before,
-.testimonial-card:hover::before {
-  border-top-color: color-mix(in srgb, var(--color-accent-grad-start) 78%, transparent);
-  border-left-color: color-mix(in srgb, var(--color-accent-grad-start) 78%, transparent);
+.testimonial-card:hover::before,
+.testimonial-card:focus-visible::before {
+  border-top-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
+  border-left-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
 }
 
 .testimonial-card--center::after,
-.testimonial-card:hover::after {
-  border-right-color: color-mix(in srgb, var(--ink) 42%, transparent);
-  border-bottom-color: color-mix(in srgb, var(--ink) 42%, transparent);
+.testimonial-card:hover::after,
+.testimonial-card:focus-visible::after {
+  border-right-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
+  border-bottom-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
 }
 
 .testimonial-card__body {
@@ -1741,7 +1783,12 @@
   right: 0;
   top: 0;
   height: 1px;
-  background: var(--color-accent-gradient-soft);
+  background: linear-gradient(
+    90deg,
+    rgba(0, 213, 254, 0.52) 0%,
+    rgba(242, 242, 242, 0.16) 58%,
+    rgba(242, 242, 242, 0.08) 100%
+  );
   opacity: 0.65;
   pointer-events: none;
   transition: opacity 200ms ease;
@@ -1943,11 +1990,10 @@
 }
 
 .testimonial-spotlight__close:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   color: #7eb4ff;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.28))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.32));
+  filter: drop-shadow(0 0 8px rgba(0, 213, 254, 0.34));
 }
 
 .testimonial-spotlight__close:hover .testimonial-spotlight__close-icon {
@@ -2058,12 +2104,13 @@
 }
 
 .testimonial-spotlight__linkedin:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-color: transparent;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
+  box-shadow: 0 0 12px rgba(0, 213, 254, 0.22);
   color: transparent;
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.26))
@@ -2249,12 +2296,13 @@
 }
 
 .btn--outlined:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  box-shadow: 0 0 12px rgba(0, 213, 254, 0.24);
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
     drop-shadow(0 0 14px rgba(180, 76, 255, 0.32));
@@ -2465,12 +2513,12 @@
 
 .contact-field__input:focus-visible,
 .contact-field__textarea:focus-visible {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   outline: none;
   box-shadow:
-    0 0 0 1px rgba(110, 168, 255, 0.45),
-    0 0 14px rgba(180, 76, 255, 0.28);
+    0 0 0 1px rgba(0, 213, 254, 0.38),
+    0 0 14px rgba(0, 213, 254, 0.22);
 }
 
 .contact-field__textarea {
@@ -2688,11 +2736,9 @@
 }
 
 .contact-modal__success-dot {
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
+  color: var(--color-logo-cyan);
+  -webkit-text-fill-color: var(--color-logo-cyan);
+  filter: drop-shadow(0 0 6px var(--color-logo-cyan-glow));
   font-size: 10px;
   line-height: 1;
 }
@@ -2738,8 +2784,11 @@
   }
 
   .site-brand__mark {
-    padding: 0.24rem 0.45rem;
-    font-size: clamp(10px, 2.8vw, 12px);
+    padding: 0;
+  }
+
+  .site-brand__logo {
+    height: clamp(19px, 5.2vw, 23px);
   }
 
   .site-brand__meta {
@@ -3088,7 +3137,8 @@ html.scenes .site-nav__link::after {
   right: 0.25rem;
   bottom: 0.45rem;
   height: 2px;
-  background: var(--color-accent-gradient);
+  background: var(--color-logo-cyan);
+  box-shadow: 0 0 8px rgba(0, 213, 254, 0.45);
   transform: scaleX(0);
   transform-origin: center;
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -3114,16 +3164,16 @@ html.scenes .site-nav__link--skipped {
 
 @keyframes scene-nav-skip-flash {
   0% {
-    color: var(--color-accent);
-    text-shadow: 0 0 10px color-mix(in srgb, var(--color-accent) 55%, transparent);
+    color: var(--color-logo-cyan);
+    text-shadow: 0 0 10px var(--color-logo-cyan-glow);
   }
   28% {
     color: var(--ink);
     text-shadow: 0 0 8px color-mix(in srgb, var(--ink) 45%, transparent);
   }
   58% {
-    color: var(--color-accent);
-    text-shadow: 0 0 6px color-mix(in srgb, var(--color-accent) 25%, transparent);
+    color: var(--color-logo-cyan);
+    text-shadow: 0 0 6px rgba(0, 213, 254, 0.25);
   }
   100% {
     color: var(--color-text-muted);
@@ -3173,8 +3223,8 @@ html.scenes .scene-hud::after {
 html.scenes .scene-hud::before {
   top: -1px;
   left: -1px;
-  border-top: 2px solid color-mix(in srgb, var(--color-accent-grad-start) 82%, transparent);
-  border-left: 2px solid color-mix(in srgb, var(--color-accent-grad-start) 82%, transparent);
+  border-top: 2px solid color-mix(in srgb, var(--color-logo-cyan) 88%, transparent);
+  border-left: 2px solid color-mix(in srgb, var(--color-logo-cyan) 88%, transparent);
 }
 
 html.scenes .scene-hud::after {
@@ -3219,20 +3269,16 @@ html.scenes .scene-hud__pip--skipped {
 }
 
 html.scenes .scene-hud__pip--active {
-  background: var(--color-accent-text-gradient);
+  background: var(--color-logo-cyan);
   box-shadow:
-    0 0 7px rgba(56, 232, 255, 0.55),
-    0 0 10px rgba(180, 76, 255, 0.6);
+    0 0 7px var(--color-logo-cyan-glow),
+    0 0 11px rgba(0, 213, 254, 0.34);
 }
 
 html.scenes .scene-hud__arrow {
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 6px rgba(56, 232, 255, 0.35))
-    drop-shadow(0 0 8px rgba(180, 76, 255, 0.4));
+  color: var(--color-logo-cyan);
+  -webkit-text-fill-color: var(--color-logo-cyan);
+  filter: drop-shadow(0 0 6px var(--color-logo-cyan-glow));
   font-size: 12px;
   line-height: 1;
 }
@@ -3290,12 +3336,13 @@ html.scenes .scene-hud__skip-btn {
 }
 
 html.scenes .scene-hud__skip-btn:hover {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   background-color: transparent;
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
+  box-shadow: 0 0 10px rgba(0, 213, 254, 0.24);
   color: transparent;
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.22))

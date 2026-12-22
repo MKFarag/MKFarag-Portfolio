@@ -1,10 +1,12 @@
 import gsap from 'gsap';
 import {
+  AdditiveBlending,
   AmbientLight,
   BoxGeometry,
   CanvasTexture,
   Color,
   DirectionalLight,
+  DoubleSide,
   EdgesGeometry,
   Euler,
   ExtrudeGeometry,
@@ -13,6 +15,7 @@ import {
   LineBasicMaterial,
   LineSegments,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   Object3D,
   PCFSoftShadowMap,
@@ -108,6 +111,16 @@ interface BoxRuntime {
   readonly hitMeshes: Mesh[];
   readonly wallMaterials: MeshStandardMaterial[];
   readonly focusOutline: LineSegments;
+  readonly focusOutlineMat: LineBasicMaterial;
+  readonly topEscapeMesh: Mesh;
+  readonly leftSeamGlowMesh: Mesh;
+  readonly rightSeamGlowMesh: Mesh;
+  readonly topSeamGlowMat: MeshBasicMaterial;
+  readonly sideSeamGlowMat: MeshBasicMaterial;
+  readonly innerMouthGlowMesh: Mesh;
+  readonly innerMouthGlowMat: MeshBasicMaterial;
+  readonly slotGlowMesh: Mesh;
+  readonly slotGlowMat: MeshBasicMaterial;
   readonly lidUnderMesh: Mesh;
   readonly frontCanvas: HTMLCanvasElement;
   readonly frontTex: CanvasTexture;
@@ -116,6 +129,10 @@ interface BoxRuntime {
   inFrontScene: boolean;
   opacity: number;
   lastAppliedOpacity: number;
+  topLeakCurrent: number;
+  topLeakScaleCurrent: number;
+  mouthGlowCurrent: number;
+  slotGlowCurrent: number;
   lidTarget: number;
   lidCurrent: number;
   openAtMs: number;
@@ -377,9 +394,8 @@ function measureWrappedLines(
 }
 
 /**
- * Exact approved box front wall look:
- * #1d1d1d -> #121212 vertical gradient, bright top rim, white pixel-notched top corners,
- * dark recessed horizontal slot notch, and thin wide-tracked sans category label.
+ * Box front wall look — clean, calm dark slate finish with zero bottom tint,
+ * neutral crisp top rim, and soft trapped light glowing subtly through the handle slot.
  */
 function paintBoxFrontWall(
   canvas: HTMLCanvasElement,
@@ -392,52 +408,281 @@ function paintBoxFrontWall(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
+  const active = hovered || focused;
   ctx.clearRect(0, 0, w, h);
 
+  // Subtle dark surface — calm neutral at rest, whisper of violet warmth when hovered
   const grad = ctx.createLinearGradient(0, 0, 0, h);
-  grad.addColorStop(0, hovered ? '#232323' : '#1d1d1d');
-  grad.addColorStop(1, hovered ? '#161616' : '#121212');
+  grad.addColorStop(0, active ? '#1e1b27' : '#17161c');
+  grad.addColorStop(1, active ? '#100f15' : '#0d0d10');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  const borderCol = focused
-    ? ACCENT
-    : hovered
-      ? 'rgba(242, 242, 242, 0.56)'
-      : 'rgba(242, 242, 242, 0.24)';
-  ctx.strokeStyle = borderCol;
-  ctx.lineWidth = focused ? 4 : 2.5;
-  ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+  // Very subtle dot-grid texture across the lower face
+  ctx.fillStyle = active ? 'rgba(242, 242, 242, 0.055)' : 'rgba(242, 242, 242, 0.035)';
+  const dotStep = 22;
+  for (let y = 26; y < h - 22; y += dotStep) {
+    for (let x = 22; x < w - 18; x += dotStep) {
+      ctx.fillRect(x, y, 2, 2);
+    }
+  }
 
-  ctx.fillStyle = focused
-    ? ACCENT
-    : hovered
-      ? 'rgba(242, 242, 242, 0.86)'
-      : 'rgba(242, 242, 242, 0.56)';
-  ctx.fillRect(0, 0, w, 5);
-
-  ctx.fillStyle = hovered ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.14)';
-  ctx.fillRect(3, 5, w - 6, 2);
-
-  const bracketCol = focused ? ACCENT : '#F2F2F2';
-  drawCornerBracket(ctx, 0, 0, 22, 5, 'tl', bracketCol);
-  drawCornerBracket(ctx, w, 0, 22, 5, 'tr', bracketCol);
-
+  // Handle slot coordinates (shared with localized light-spill halo)
   const slotW = Math.round(w * (48 / 209));
   const slotH = Math.round(h * (4.5 / 126));
   const slotX = Math.round((w - slotW) * 0.5);
-  const slotY = Math.round(h * (12 / 126));
-  ctx.fillStyle = '#090909';
+  const slotY = Math.round(h * (13 / 126));
+  const slotCx = slotX + slotW * 0.5;
+  const slotCy = slotY + slotH * 0.5;
+
+  // Subtle dark recessed handle slot notch (secondary whisper of light — star is the top opening seam)
+  ctx.save();
+  ctx.translate(slotCx, slotCy);
+  ctx.scale(1.5, 0.7);
+  const spillR = slotW * 0.42;
+  const spillGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, spillR);
+  spillGrad.addColorStop(0, active ? 'rgba(186, 130, 255, 0.14)' : 'rgba(176, 128, 255, 0.05)');
+  spillGrad.addColorStop(1, 'rgba(13, 13, 16, 0)');
+  ctx.fillStyle = spillGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, spillR, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Clean subtle perimeter frame (no loud rainbow border)
+  ctx.strokeStyle = focused
+    ? ACCENT
+    : hovered
+      ? 'rgba(242, 242, 242, 0.38)'
+      : 'rgba(242, 242, 242, 0.16)';
+  ctx.lineWidth = focused ? 3.5 : 2;
+  ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+
+  // Clean neutral top rim edge (replaces the loud colored top line)
+  ctx.fillStyle = focused
+    ? 'rgba(188, 92, 255, 0.68)'
+    : hovered
+      ? 'rgba(242, 242, 242, 0.56)'
+      : 'rgba(242, 242, 242, 0.34)';
+  ctx.fillRect(0, 0, w, 3.5);
+
+  // Subtle specular inner edge just under the top rim
+  ctx.fillStyle = active ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.08)';
+  ctx.fillRect(3, 3.5, w - 6, 1.5);
+
+  // Minimal pixel-notched corner brackets
+  const bracketCol = focused
+    ? ACCENT
+    : hovered
+      ? 'rgba(242, 242, 242, 0.88)'
+      : 'rgba(242, 242, 242, 0.56)';
+  drawCornerBracket(ctx, 0, 0, 20, 4, 'tl', bracketCol);
+  drawCornerBracket(ctx, w, 0, 20, 4, 'tr', bracketCol);
+
+  // Recessed handle slot notch — dark and understated, faint reflected tint on hover only
+  ctx.fillStyle = '#07070a';
   ctx.fillRect(slotX, slotY, slotW, slotH);
-  ctx.strokeStyle = 'rgba(242, 242, 242, 0.22)';
-  ctx.lineWidth = 2;
+  if (active) {
+    ctx.fillStyle = createAccentGradient(ctx, slotX, slotX + slotW, 0.24);
+    ctx.fillRect(slotX + 3, slotY + 1.5, slotW - 6, slotH - 3);
+  }
+  ctx.strokeStyle = active ? 'rgba(242, 242, 242, 0.3)' : 'rgba(242, 242, 242, 0.18)';
+  ctx.lineWidth = 1.75;
   ctx.strokeRect(slotX, slotY, slotW, slotH);
 
+  // Category label (calm muted gray at rest, softly brightened on hover/focus)
   const fontSize = Math.round(w * (13 / 209));
-  ctx.font = `300 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+  ctx.font = `${active ? '500' : '400'} ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = focused ? ACCENT : hovered ? '#D6D6D6' : '#A6A6A6';
-  drawSpacedText(ctx, label.toUpperCase(), w * 0.5, Math.round(h * 0.86), Math.round(fontSize * 0.34));
+  const upperLabel = label.toUpperCase();
+  const trackPx = Math.round(fontSize * 0.34);
+  ctx.fillStyle = focused ? '#DC9BFF' : hovered ? '#F2F2F2' : '#B8B5C2';
+  drawSpacedText(ctx, upperLabel, w * 0.5, Math.round(h * 0.855), trackPx);
+}
+
+/**
+ * Upward-only soft light escaping right through the top lid opening seam.
+ * Brightest core sits directly in the seam crack (bottom edge) and feathers smoothly upward.
+ */
+function createTopEscapeGlowTexture(maxAnisotropy: number): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    const hGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    hGrad.addColorStop(0, 'rgba(98, 216, 255, 0)');
+    hGrad.addColorStop(0.08, 'rgba(98, 216, 255, 0.52)');
+    hGrad.addColorStop(0.32, 'rgba(130, 196, 255, 0.72)');
+    hGrad.addColorStop(0.54, 'rgba(186, 128, 255, 0.78)');
+    hGrad.addColorStop(0.82, 'rgba(235, 118, 186, 0.68)');
+    hGrad.addColorStop(0.94, 'rgba(235, 118, 186, 0.38)');
+    hGrad.addColorStop(1, 'rgba(235, 118, 186, 0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    // Bright delicate luminous core right inside the seam crack along the bottom edge
+    const coreGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    coreGrad.addColorStop(0.02, 'rgba(190, 236, 255, 0)');
+    coreGrad.addColorStop(0.14, 'rgba(190, 236, 255, 0.55)');
+    coreGrad.addColorStop(0.52, 'rgba(242, 234, 255, 0.72)');
+    coreGrad.addColorStop(0.88, 'rgba(255, 200, 232, 0.52)');
+    coreGrad.addColorStop(0.98, 'rgba(255, 200, 232, 0)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(0, c.height - 20, c.width, 16);
+
+    // Vertical mask: sharp seam glow anchored right at bottom (y = height), soft mist rising upward
+    ctx.globalCompositeOperation = 'destination-in';
+    const vGrad = ctx.createLinearGradient(0, c.height, 0, 0);
+    vGrad.addColorStop(0, 'rgba(255, 255, 255, 0.15)');
+    vGrad.addColorStop(0.05, 'rgba(255, 255, 255, 1)');
+    vGrad.addColorStop(0.18, 'rgba(255, 255, 255, 0.62)');
+    vGrad.addColorStop(0.46, 'rgba(255, 255, 255, 0.24)');
+    vGrad.addColorStop(0.78, 'rgba(255, 255, 255, 0.06)');
+    vGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Side seam light plume tapering from bright at the front opening (+X -> +Z) down to 0 at the back hinge (-X -> -Z).
+ */
+function createSideSeamGlowTexture(maxAnisotropy: number): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    const hGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    hGrad.addColorStop(0, 'rgba(98, 216, 255, 0)');
+    hGrad.addColorStop(0.28, 'rgba(130, 190, 255, 0.24)');
+    hGrad.addColorStop(0.68, 'rgba(186, 128, 255, 0.62)');
+    hGrad.addColorStop(0.92, 'rgba(235, 118, 186, 0.72)');
+    hGrad.addColorStop(1, 'rgba(235, 118, 186, 0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    // Subtle crisp core along the side crack near the front opening
+    const coreGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    coreGrad.addColorStop(0.18, 'rgba(230, 238, 255, 0)');
+    coreGrad.addColorStop(0.75, 'rgba(242, 234, 255, 0.56)');
+    coreGrad.addColorStop(0.96, 'rgba(255, 200, 232, 0.35)');
+    coreGrad.addColorStop(1, 'rgba(255, 200, 232, 0)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(0, c.height - 12, c.width, 9);
+
+    ctx.globalCompositeOperation = 'destination-in';
+    const vGrad = ctx.createLinearGradient(0, c.height, 0, 0);
+    vGrad.addColorStop(0, 'rgba(255, 255, 255, 0.12)');
+    vGrad.addColorStop(0.06, 'rgba(255, 255, 255, 1)');
+    vGrad.addColorStop(0.24, 'rgba(255, 255, 255, 0.52)');
+    vGrad.addColorStop(0.58, 'rgba(255, 255, 255, 0.16)');
+    vGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Horizontal inner-mouth glow concentrated near the front opening (fades to 0 at walls and back hinge).
+ */
+function createInnerMouthGlowTexture(maxAnisotropy: number): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    const hGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    hGrad.addColorStop(0, 'rgba(98, 216, 255, 0)');
+    hGrad.addColorStop(0.24, 'rgba(98, 216, 255, 0.48)');
+    hGrad.addColorStop(0.52, 'rgba(184, 124, 255, 0.54)');
+    hGrad.addColorStop(0.78, 'rgba(232, 118, 186, 0.44)');
+    hGrad.addColorStop(1, 'rgba(232, 118, 186, 0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    // Mask so light peaks near the front edge (y = height) and vanishes toward the back hinge (y = 0)
+    ctx.globalCompositeOperation = 'destination-in';
+    const vGrad = ctx.createLinearGradient(0, c.height, 0, 0);
+    vGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    vGrad.addColorStop(0.14, 'rgba(255, 255, 255, 0.92)');
+    vGrad.addColorStop(0.48, 'rgba(255, 255, 255, 0.44)');
+    vGrad.addColorStop(0.84, 'rgba(255, 255, 255, 0.08)');
+    vGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+/**
+ * Tight elliptical bloom radiating from the middle front handle slot cutout.
+ */
+function createSlotGlowTexture(maxAnisotropy: number): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    ctx.clearRect(0, 0, c.width, c.height);
+    const hGrad = ctx.createLinearGradient(0, 0, c.width, 0);
+    hGrad.addColorStop(0.12, 'rgba(98, 216, 255, 0)');
+    hGrad.addColorStop(0.28, 'rgba(98, 216, 255, 0.72)');
+    hGrad.addColorStop(0.5, 'rgba(184, 124, 255, 0.86)');
+    hGrad.addColorStop(0.72, 'rgba(232, 118, 186, 0.68)');
+    hGrad.addColorStop(0.88, 'rgba(232, 118, 186, 0)');
+    ctx.fillStyle = hGrad;
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    // Mask with smooth elliptical radial falloff
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.save();
+    ctx.translate(c.width * 0.5, c.height * 0.5);
+    ctx.scale(1, 0.5);
+    const rad = ctx.createRadialGradient(0, 0, 2, 0, 0, c.width * 0.5);
+    rad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+    rad.addColorStop(0.35, 'rgba(255, 255, 255, 0.45)');
+    rad.addColorStop(0.7, 'rgba(255, 255, 255, 0.1)');
+    rad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = rad;
+    ctx.beginPath();
+    ctx.arc(0, 0, c.width * 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Subtle tight horizontal slit core inside the handle cutout
+    ctx.globalCompositeOperation = 'source-over';
+    const coreGrad = ctx.createLinearGradient(c.width * 0.25, 0, c.width * 0.75, 0);
+    coreGrad.addColorStop(0, 'rgba(160, 228, 255, 0)');
+    coreGrad.addColorStop(0.22, 'rgba(190, 232, 255, 0.58)');
+    coreGrad.addColorStop(0.5, 'rgba(242, 236, 255, 0.72)');
+    coreGrad.addColorStop(0.78, 'rgba(242, 186, 224, 0.54)');
+    coreGrad.addColorStop(1, 'rgba(242, 186, 224, 0)');
+    ctx.fillStyle = coreGrad;
+    ctx.fillRect(c.width * 0.25, c.height * 0.42, c.width * 0.5, c.height * 0.16);
+  }
+  const tex = new CanvasTexture(c);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
 }
 
 function createLidTexture(maxAnisotropy: number, underside = false): CanvasTexture {
@@ -448,16 +693,16 @@ function createLidTexture(maxAnisotropy: number, underside = false): CanvasTextu
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, c.height);
     if (underside) {
-      grad.addColorStop(0, '#1c1c1c');
-      grad.addColorStop(1, '#101010');
+      grad.addColorStop(0, '#1c1a24');
+      grad.addColorStop(1, '#100f14');
     } else {
-      grad.addColorStop(0, '#101010');
-      grad.addColorStop(1, '#1c1c1c');
+      grad.addColorStop(0, '#100f14');
+      grad.addColorStop(1, '#1a1820');
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, c.width, c.height);
 
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.08)';
+    ctx.fillStyle = 'rgba(242, 242, 242, 0.065)';
     const step = 24;
     for (let y = 14; y < c.height - 10; y += step) {
       for (let x = 14; x < c.width - 10; x += step) {
@@ -465,24 +710,24 @@ function createLidTexture(maxAnisotropy: number, underside = false): CanvasTextu
       }
     }
 
-    ctx.strokeStyle = 'rgba(242, 242, 242, 0.24)';
+    ctx.strokeStyle = 'rgba(242, 242, 242, 0.18)';
     ctx.lineWidth = 2.5;
     ctx.strokeRect(1.5, 1.5, c.width - 3, c.height - 3);
 
     if (underside) {
-      ctx.fillStyle = 'rgba(242, 242, 242, 0.60)';
-      ctx.fillRect(0, 0, c.width, 5);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-      ctx.fillRect(3, 5, c.width - 6, 2);
-      drawCornerBracket(ctx, 0, 0, 22, 5, 'tl', '#F2F2F2');
-      drawCornerBracket(ctx, c.width, 0, 22, 5, 'tr', '#F2F2F2');
+      ctx.fillStyle = 'rgba(242, 242, 242, 0.42)';
+      ctx.fillRect(0, 0, c.width, 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(3, 4, c.width - 6, 1.5);
+      drawCornerBracket(ctx, 0, 0, 20, 4, 'tl', 'rgba(242, 242, 242, 0.72)');
+      drawCornerBracket(ctx, c.width, 0, 20, 4, 'tr', 'rgba(242, 242, 242, 0.72)');
     } else {
-      ctx.fillStyle = 'rgba(242, 242, 242, 0.60)';
-      ctx.fillRect(0, c.height - 5, c.width, 5);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-      ctx.fillRect(3, c.height - 7, c.width - 6, 2);
-      drawCornerBracket(ctx, 0, c.height, 22, 5, 'bl', '#F2F2F2');
-      drawCornerBracket(ctx, c.width, c.height, 22, 5, 'br', '#F2F2F2');
+      ctx.fillStyle = 'rgba(242, 242, 242, 0.42)';
+      ctx.fillRect(0, c.height - 4, c.width, 4);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+      ctx.fillRect(3, c.height - 5.5, c.width - 6, 1.5);
+      drawCornerBracket(ctx, 0, c.height, 20, 4, 'bl', 'rgba(242, 242, 242, 0.72)');
+      drawCornerBracket(ctx, c.width, c.height, 20, 4, 'br', 'rgba(242, 242, 242, 0.72)');
     }
   }
   const tex = new CanvasTexture(c);
@@ -509,16 +754,16 @@ function createSideWallTexture(
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, c.width, c.height);
 
-    ctx.strokeStyle = 'rgba(242, 242, 242, 0.16)';
+    ctx.strokeStyle = 'rgba(242, 242, 242, 0.14)';
     ctx.lineWidth = 2.5;
     ctx.strokeRect(1.5, 1.5, c.width - 3, c.height - 3);
 
     ctx.fillStyle = `rgba(242, 242, 242, ${rimAlpha})`;
-    ctx.fillRect(0, 0, c.width, 4);
+    ctx.fillRect(0, 0, c.width, 3.5);
 
     if (withBackBrackets) {
-      drawCornerBracket(ctx, 0, 0, 17, 4, 'tl', 'rgba(242, 242, 242, 0.55)');
-      drawCornerBracket(ctx, c.width, 0, 17, 4, 'tr', 'rgba(242, 242, 242, 0.55)');
+      drawCornerBracket(ctx, 0, 0, 17, 4, 'tl', 'rgba(242, 242, 242, 0.48)');
+      drawCornerBracket(ctx, c.width, 0, 17, 4, 'tr', 'rgba(242, 242, 242, 0.48)');
     }
   }
   const tex = new CanvasTexture(c);
@@ -533,10 +778,10 @@ function createFloorDotTexture(maxAnisotropy: number): CanvasTexture {
   c.height = 364;
   const ctx = c.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#060606';
+    ctx.fillStyle = '#060609';
     ctx.fillRect(0, 0, c.width, c.height);
 
-    ctx.fillStyle = 'rgba(242, 242, 242, 0.08)';
+    ctx.fillStyle = 'rgba(242, 242, 242, 0.065)';
     const step = 24;
     for (let y = 12; y < c.height - 8; y += step) {
       for (let x = 12; x < c.width - 8; x += step) {
@@ -1056,20 +1301,23 @@ export function mountProjects3DScene(
   camera.position.set(0, cfg.camHeightAboveBoxes, cfg.camPosZ);
   camera.lookAt(0, 0, 0);
 
-  // Back scene: non-selected boxes + matching studio lights
+  // Back scene: non-selected boxes + matching studio lights with subtle soft rim separation
   const backScene = new Scene();
   backScene.add(new AmbientLight(0xffffff, 0.48));
-  const backKeyLight = new DirectionalLight(0xffffff, 0.96);
+  const backKeyLight = new DirectionalLight(0xfafaff, 0.96);
   backKeyLight.position.set(4.2, 7.8, 6.8);
   backScene.add(backKeyLight);
-  const backRimLight = new DirectionalLight(0xe4e8f0, 0.24);
+  const backRimLight = new DirectionalLight(0xaeeeff, 0.28);
   backRimLight.position.set(-5.5, 3.6, -4.5);
   backScene.add(backRimLight);
+  const backAccentFill = new DirectionalLight(0xdca8ff, 0.14);
+  backAccentFill.position.set(5.2, 1.8, 4.2);
+  backScene.add(backAccentFill);
 
   // Front scene: selected box, its folders, reading card, matching studio lights (with shadow map), pointer light
   const frontScene = new Scene();
   frontScene.add(new AmbientLight(0xffffff, 0.48));
-  const frontKeyLight = new DirectionalLight(0xffffff, 0.96);
+  const frontKeyLight = new DirectionalLight(0xfafaff, 0.96);
   frontKeyLight.position.set(4.2, 7.8, 6.8);
   frontKeyLight.castShadow = true;
   frontKeyLight.shadow.mapSize.set(cfg.shadowMapSize, cfg.shadowMapSize);
@@ -1083,11 +1331,14 @@ export function mountProjects3DScene(
   frontKeyLight.shadow.normalBias = 0.025;
   frontScene.add(frontKeyLight);
 
-  const frontRimLight = new DirectionalLight(0xe4e8f0, 0.24);
+  const frontRimLight = new DirectionalLight(0xaeeeff, 0.28);
   frontRimLight.position.set(-5.5, 3.6, -4.5);
   frontScene.add(frontRimLight);
+  const frontAccentFill = new DirectionalLight(0xdca8ff, 0.14);
+  frontAccentFill.position.set(5.2, 1.8, 4.2);
+  frontScene.add(frontAccentFill);
 
-  const pointerLight = new PointLight(0xffffff, 0, 14);
+  const pointerLight = new PointLight(0xe9ddff, 0, 14);
   frontScene.add(pointerLight);
 
   // Disposable resource tracker (guarantees clean disposal in destroy())
@@ -1097,13 +1348,23 @@ export function mountProjects3DScene(
     return item;
   };
 
-  // Shared box textures (exact approved look)
+  // Real 3D cavity lights strictly inside frontScene (illuminates open box walls/floor/lid physically)
+  const openCavityLightL = track(new PointLight(0x52dcff, 0, 4.4, 1.4));
+  const openCavityLightR = track(new PointLight(0xd46bff, 0, 4.4, 1.4));
+  frontScene.add(openCavityLightL);
+  frontScene.add(openCavityLightR);
+
+  // Shared box textures (calm neutral slate finish)
   const lidTex = track(createLidTexture(maxAnisotropy, false));
   const lidUnderTex = track(createLidTexture(maxAnisotropy, true));
-  const leftTex = track(createSideWallTexture('#131313', '#0b0b0b', 0.44, false, maxAnisotropy));
-  const rightTex = track(createSideWallTexture('#101010', '#070707', 0.46, false, maxAnisotropy));
-  const backTex = track(createSideWallTexture('#0a0a0a', '#050505', 0.36, true, maxAnisotropy));
+  const leftTex = track(createSideWallTexture('#141318', '#0a0a0d', 0.4, false, maxAnisotropy));
+  const rightTex = track(createSideWallTexture('#111015', '#07070a', 0.42, false, maxAnisotropy));
+  const backTex = track(createSideWallTexture('#0b0a0e', '#050507', 0.34, true, maxAnisotropy));
   const floorTex = track(createFloorDotTexture(maxAnisotropy));
+  const topEscapeTex = track(createTopEscapeGlowTexture(maxAnisotropy));
+  const sideSeamTex = track(createSideSeamGlowTexture(maxAnisotropy));
+  const mouthGlowTex = track(createInnerMouthGlowTexture(maxAnisotropy));
+  const slotGlowTex = track(createSlotGlowTexture(maxAnisotropy));
 
   // Box dimensions (width & depth unchanged, height +15% to fit taller chip card cleanly)
   const BW = cfg.boxW;
@@ -1120,13 +1381,14 @@ export function mountProjects3DScene(
   const focusOutlineGeo = track(
     new EdgesGeometry(track(new BoxGeometry(BW + 0.03, BH + 0.04, BD + 0.03))),
   );
-  const focusOutlineMat = track(
-    new LineBasicMaterial({
-      color: COLOR_EDGE_FOCUS.clone(),
-      transparent: true,
-      opacity: 0.95,
-    }),
-  );
+  // Bottom-pivoted upward-only seam plumes (zero downward bleed, clearly visible along the U-shaped opening)
+  const topEscapeGeo = track(new PlaneGeometry(BW + 0.04, 0.52));
+  topEscapeGeo.translate(0, 0.52 * 0.5, 0);
+  const sideSeamGeo = track(new PlaneGeometry(BD + 0.01, 0.38));
+  sideSeamGeo.translate(0, 0.38 * 0.5, 0);
+  const innerMouthGlowGeo = track(new PlaneGeometry(BW - WT * 2.4, BD - WT * 2.8));
+  const slotGlowGeo = track(new PlaneGeometry(BW * 0.38, BH * 0.22));
+  const slotCenterY = BH * (0.5 - (13 + 2.25) / 126);
 
   // Single beveled card slab (~0.08 thickness, visible metallic beveled edge, crisp face texture)
   const CW = cfg.cardW;
@@ -1199,9 +1461,68 @@ export function mountProjects3DScene(
     const wallMaterials: MeshStandardMaterial[] = [];
     const hitMeshes: Mesh[] = [];
 
+    const focusOutlineMat = track(
+      new LineBasicMaterial({
+        color: COLOR_EDGE_FOCUS.clone(),
+        transparent: true,
+        opacity: 0.92,
+      }),
+    );
     const focusOutline = new LineSegments(focusOutlineGeo, focusOutlineMat);
     focusOutline.visible = false;
     root.add(focusOutline);
+
+    // Upward-only trapped light escaping from top lid seam + middle handle slot (zero bottom bleed)
+    const makeGlowMat = (tex: CanvasTexture): MeshBasicMaterial =>
+      track(
+        new MeshBasicMaterial({
+          map: tex,
+          transparent: true,
+          opacity: 0,
+          blending: AdditiveBlending,
+          depthWrite: false,
+          side: DoubleSide,
+        }),
+      );
+
+    const topSeamGlowMat = makeGlowMat(topEscapeTex);
+    const sideSeamGlowMat = makeGlowMat(sideSeamTex);
+    const innerMouthGlowMat = makeGlowMat(mouthGlowTex);
+    const slotGlowMat = makeGlowMat(slotGlowTex);
+
+    const topEscapeMesh = new Mesh(topEscapeGeo, topSeamGlowMat);
+    topEscapeMesh.position.set(0, BH * 0.5 - 0.003, BD * 0.5 + 0.012);
+    topEscapeMesh.renderOrder = 2;
+    topEscapeMesh.visible = false;
+    root.add(topEscapeMesh);
+
+    const leftSeamGlowMesh = new Mesh(sideSeamGeo, sideSeamGlowMat);
+    leftSeamGlowMesh.position.set(-(BW * 0.5 + 0.012), BH * 0.5 - 0.003, 0);
+    leftSeamGlowMesh.rotation.y = -Math.PI * 0.5;
+    leftSeamGlowMesh.renderOrder = 2;
+    leftSeamGlowMesh.visible = false;
+    root.add(leftSeamGlowMesh);
+
+    const rightSeamGlowMesh = new Mesh(sideSeamGeo, sideSeamGlowMat);
+    rightSeamGlowMesh.position.set(BW * 0.5 + 0.012, BH * 0.5 - 0.003, 0);
+    rightSeamGlowMesh.rotation.y = Math.PI * 0.5;
+    rightSeamGlowMesh.scale.x = -1;
+    rightSeamGlowMesh.renderOrder = 2;
+    rightSeamGlowMesh.visible = false;
+    root.add(rightSeamGlowMesh);
+
+    const innerMouthGlowMesh = new Mesh(innerMouthGlowGeo, innerMouthGlowMat);
+    innerMouthGlowMesh.rotation.x = -Math.PI * 0.5;
+    innerMouthGlowMesh.position.set(0, BH * 0.5 - 0.015, 0.02);
+    innerMouthGlowMesh.renderOrder = 2;
+    innerMouthGlowMesh.visible = false;
+    root.add(innerMouthGlowMesh);
+
+    const slotGlowMesh = new Mesh(slotGlowGeo, slotGlowMat);
+    slotGlowMesh.position.set(0, slotCenterY, BD * 0.5 + 0.006);
+    slotGlowMesh.renderOrder = 2;
+    slotGlowMesh.visible = false;
+    root.add(slotGlowMesh);
 
     const frontCanvas = document.createElement('canvas');
     frontCanvas.width = 512;
@@ -1385,6 +1706,16 @@ export function mountProjects3DScene(
       hitMeshes,
       wallMaterials,
       focusOutline,
+      focusOutlineMat,
+      topEscapeMesh,
+      leftSeamGlowMesh,
+      rightSeamGlowMesh,
+      topSeamGlowMat,
+      sideSeamGlowMat,
+      innerMouthGlowMesh,
+      innerMouthGlowMat,
+      slotGlowMesh,
+      slotGlowMat,
       lidUnderMesh,
       frontCanvas,
       frontTex,
@@ -1393,6 +1724,10 @@ export function mountProjects3DScene(
       inFrontScene: false,
       opacity: 1,
       lastAppliedOpacity: -1,
+      topLeakCurrent: 0,
+      topLeakScaleCurrent: 0.24,
+      mouthGlowCurrent: 0,
+      slotGlowCurrent: 0,
       lidTarget: 0,
       lidCurrent: 0,
       openAtMs: 0,
@@ -1582,6 +1917,7 @@ export function mountProjects3DScene(
   const tmpVec2 = new Vector3();
   const tmpSlotPos = new Vector3();
   const tmpClearPos = new Vector3();
+  const tmpOpenLightPos = new Vector3();
   const tmpVelOut = new Vector3();
   const tmpDipVec = new Vector3();
   const tmpQuat = new Quaternion();
@@ -1659,7 +1995,14 @@ export function mountProjects3DScene(
       paintBoxFrontWall(box.frontCanvas, box.groupData.category.label, box.hovered, box.focused);
       box.frontTex.needsUpdate = true;
     }
+    // Keep wireframe outline strictly for keyboard focus (never on mouse hover)
     box.focusOutline.visible = box.focused;
+    if (box.focused) {
+      box.focusOutlineMat.opacity = 0.86;
+    }
+    if (!box.inFrontScene) {
+      backCanvasDirty = true;
+    }
   }
 
   function syncReadingLinksA11y(): void {
@@ -3000,17 +3343,99 @@ export function mountProjects3DScene(
     }
   });
 
+  function computeGlowOpacityFactor(boxOpacity: number): number {
+    const t = clamp((boxOpacity - 0.18) / 0.82, 0, 1);
+    return t * t;
+  }
+
+  function applyBoxGlowMeshes(box: BoxRuntime, isSel: boolean): void {
+    const glowFactor = computeGlowOpacityFactor(box.opacity);
+
+    const effTop = box.topLeakCurrent * glowFactor;
+    const showTop = !isSel && effTop > 0.008;
+    box.topEscapeMesh.visible = showTop;
+    box.leftSeamGlowMesh.visible = showTop;
+    box.rightSeamGlowMesh.visible = showTop;
+    if (showTop) {
+      box.topSeamGlowMat.opacity = effTop;
+      box.sideSeamGlowMat.opacity = effTop * 0.72;
+      box.topEscapeMesh.scale.y = box.topLeakScaleCurrent;
+      box.leftSeamGlowMesh.scale.y = box.topLeakScaleCurrent * 0.85;
+      box.rightSeamGlowMesh.scale.y = box.topLeakScaleCurrent * 0.85;
+    } else {
+      box.topSeamGlowMat.opacity = 0;
+      box.sideSeamGlowMat.opacity = 0;
+    }
+
+    const effMouth = box.mouthGlowCurrent * glowFactor;
+    const showMouth = !isSel && effMouth > 0.008 && box.lidCurrent < -0.025;
+    box.innerMouthGlowMesh.visible = showMouth;
+    box.innerMouthGlowMat.opacity = showMouth ? effMouth : 0;
+
+    const effSlot = box.slotGlowCurrent * glowFactor;
+    const showSlot = !isSel && effSlot > 0.008;
+    box.slotGlowMesh.visible = showSlot;
+    if (showSlot) {
+      box.slotGlowMat.opacity = effSlot;
+      box.slotGlowMesh.scale.setScalar(1 + clamp((box.slotGlowCurrent - 0.35) * 0.35, 0, 0.18));
+    } else {
+      box.slotGlowMat.opacity = 0;
+    }
+  }
+
+  function updateBoxLightLeaks(
+    box: BoxRuntime,
+    dt: number,
+    isSel: boolean,
+    allowHover: boolean,
+  ): void {
+    const breath = 0.5 + 0.5 * Math.sin(elapsedSec * 1.65 + box.phase);
+    const canShowShelfLeak =
+      !isSel &&
+      Math.abs(box.lidCurrent) < 0.35 &&
+      (state === 'shelf' || sceneMotionMode === 'entering' || sceneMotionMode === 'exiting');
+    const isBoxActive = allowHover && canShowShelfLeak && (box.hovered || box.focused);
+    const lidOpenRatio = clamp(-box.lidCurrent / 0.16, 0, 1);
+
+    const targetTopLeak = !canShowShelfLeak
+      ? 0
+      : isBoxActive
+        ? 0.9
+        : 0.44 + 0.14 * breath;
+    const targetTopScale = !canShowShelfLeak
+      ? 0.32
+      : isBoxActive
+        ? 0.46 + 0.54 * lidOpenRatio
+        : 0.3 + 0.08 * breath;
+    const targetMouthGlow = isBoxActive ? 0.62 * lidOpenRatio : 0;
+    const targetSlotGlow = !canShowShelfLeak
+      ? 0
+      : isBoxActive
+        ? 0.22
+        : 0.06 + 0.04 * breath;
+
+    const kGlow = dampFactor(9.5, dt);
+    box.topLeakCurrent += (targetTopLeak - box.topLeakCurrent) * kGlow;
+    box.topLeakScaleCurrent += (targetTopScale - box.topLeakScaleCurrent) * kGlow;
+    box.mouthGlowCurrent += (targetMouthGlow - box.mouthGlowCurrent) * kGlow;
+    box.slotGlowCurrent += (targetSlotGlow - box.slotGlowCurrent) * kGlow;
+
+    applyBoxGlowMeshes(box, isSel);
+  }
+
   function setBoxOpacity(box: BoxRuntime, nextOp: number): void {
     const clamped = clamp(nextOp, 0, 1);
     if (Math.abs(clamped - box.lastAppliedOpacity) < 0.004) return;
     box.lastAppliedOpacity = clamped;
-    const isOpaque = !isSceneMode && clamped >= 0.99;
+    const isOpaque = clamped >= 0.99;
     for (let i = 0; i < box.wallMaterials.length; i++) {
       const m = box.wallMaterials[i]!;
       m.transparent = !isOpaque;
       m.opacity = clamped;
-      m.depthWrite = clamped > 0.1;
+      m.depthWrite = clamped > 0.15;
     }
+    const isSelBox = selectedIndex === box.index && state !== 'shelf' && state !== 'deselecting';
+    applyBoxGlowMeshes(box, isSelBox);
   }
 
   let shadowFrameCounter = 0;
@@ -3153,7 +3578,12 @@ export function mountProjects3DScene(
         }
       }
       box.opacity = wrapOp;
+      box.topLeakCurrent = 0.44;
+      box.topLeakScaleCurrent = 0.3;
+      box.mouthGlowCurrent = 0;
+      box.slotGlowCurrent = 0.06;
       setBoxOpacity(box, box.opacity);
+      applyBoxGlowMeshes(box, hasOpenBox && selectedIndex === box.index);
     }
     backCanvasDirty = true;
     renderBothCanvases();
@@ -3214,6 +3644,7 @@ export function mountProjects3DScene(
           box.root.visible = false;
           box.opacity = 0;
           setBoxOpacity(box, 0);
+          applyBoxGlowMeshes(box, false);
           continue;
         }
 
@@ -3244,6 +3675,7 @@ export function mountProjects3DScene(
         box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff) * spawnScale);
         box.opacity = spawnEased;
         setBoxOpacity(box, box.opacity);
+        updateBoxLightLeaks(box, dt, false, false);
       }
 
       backCanvasDirty = true;
@@ -3279,6 +3711,7 @@ export function mountProjects3DScene(
           box.root.visible = false;
           box.opacity = 0;
           setBoxOpacity(box, 0);
+          applyBoxGlowMeshes(box, false);
           continue;
         }
 
@@ -3307,8 +3740,12 @@ export function mountProjects3DScene(
           0,
         );
         box.root.scale.setScalar(lerp(cfg.centerScale, cfg.sideScaleMin, falloff));
+        box.lidCurrent += (0 - box.lidCurrent) * dampFactor(9, dt);
+        box.hinge.rotation.x = box.lidCurrent;
+        box.lidUnderMesh.visible = box.lidCurrent < -0.05;
         box.opacity = op;
         setBoxOpacity(box, box.opacity);
+        updateBoxLightLeaks(box, dt, false, false);
       }
 
       backCanvasDirty = true;
@@ -3455,6 +3892,8 @@ export function mountProjects3DScene(
       box.hinge.rotation.x = box.lidCurrent;
       box.lidUnderMesh.visible = box.lidCurrent < -0.05;
 
+      updateBoxLightLeaks(box, dt, isSel, state === 'shelf');
+
       // Update staggered archive folders inside the selected/closing box
       if (isSel || box.lidCurrent < -0.02) {
         const totalCards = box.cards.length;
@@ -3542,6 +3981,27 @@ export function mountProjects3DScene(
       );
     } else {
       pointerLight.intensity += (0 - pointerLight.intensity) * dampFactor(6, dt);
+    }
+
+    // Physical 3D cavity lights inside open frontScene box (zero flat smudge plane, never touches backScene)
+    const openBox = selectedIndex !== null && state !== 'shelf' ? (boxes[selectedIndex] ?? null) : null;
+    if (openBox !== null) {
+      const openLidProgress = clamp(-openBox.lidCurrent / 1.15, 0, 1);
+      const targetCavIntensity = (state === 'deselecting' ? 0 : 5.6) * openLidProgress * openBox.opacity;
+      const kCav = dampFactor(7.5, dt);
+      openCavityLightL.intensity += (targetCavIntensity - openCavityLightL.intensity) * kCav;
+      openCavityLightR.intensity += (targetCavIntensity - openCavityLightR.intensity) * kCav;
+      openBox.root.updateMatrixWorld(false);
+      tmpOpenLightPos.set(-BW * 0.21, BH * 0.22, -0.04);
+      openBox.root.localToWorld(tmpOpenLightPos);
+      openCavityLightL.position.copy(tmpOpenLightPos);
+      tmpOpenLightPos.set(BW * 0.21, BH * 0.22, -0.04);
+      openBox.root.localToWorld(tmpOpenLightPos);
+      openCavityLightR.position.copy(tmpOpenLightPos);
+    } else {
+      const kCavOff = dampFactor(9, dt);
+      openCavityLightL.intensity += (0 - openCavityLightL.intensity) * kCavOff;
+      openCavityLightR.intensity += (0 - openCavityLightR.intensity) * kCavOff;
     }
 
     renderBothCanvases();
@@ -3766,6 +4226,14 @@ export function mountProjects3DScene(
     for (let i = 0; i < n; i++) {
       enterEndX[i] = (i - (n - 1) * 0.5) * rowSpacing;
       enterSpawnedAtSec[i] = -1;
+      const box = boxes[i]!;
+      box.lidCurrent = 0;
+      box.hinge.rotation.x = 0;
+      box.lidUnderMesh.visible = false;
+      box.topLeakCurrent = 0.44;
+      box.topLeakScaleCurrent = 0.3;
+      box.mouthGlowCurrent = 0;
+      box.slotGlowCurrent = 0.06;
     }
 
     // Solve vStart so the rigid train covers exact distance from rightSpawnX to box 0's resting slot over T = 1.6s
@@ -3953,6 +4421,8 @@ export function mountProjects3DScene(
 
     setBackCanvasBlurred(false);
     clearHoverStates();
+    openCavityLightL.intensity = 0;
+    openCavityLightR.intensity = 0;
 
     for (const box of boxes) {
       box.root.visible = true;
@@ -3960,6 +4430,19 @@ export function mountProjects3DScene(
       box.lidCurrent = 0;
       box.hinge.rotation.x = 0;
       box.lidUnderMesh.visible = false;
+      box.topLeakCurrent = 0;
+      box.topLeakScaleCurrent = 0.24;
+      box.mouthGlowCurrent = 0;
+      box.slotGlowCurrent = 0;
+      box.topEscapeMesh.visible = false;
+      box.leftSeamGlowMesh.visible = false;
+      box.rightSeamGlowMesh.visible = false;
+      box.innerMouthGlowMesh.visible = false;
+      box.slotGlowMesh.visible = false;
+      box.topSeamGlowMat.opacity = 0;
+      box.sideSeamGlowMat.opacity = 0;
+      box.innerMouthGlowMat.opacity = 0;
+      box.slotGlowMat.opacity = 0;
       box.returningToRow = false;
       box.hovered = false;
       box.focused = false;
@@ -4010,11 +4493,6 @@ export function mountProjects3DScene(
       if (enabled) {
         revealProgress = 1;
         sceneMotionMode = 'normal';
-        for (const box of boxes) {
-          for (const m of box.wallMaterials) {
-            m.transparent = true;
-          }
-        }
         syncControlsAndA11y();
       } else {
         isSceneRunning = true;
