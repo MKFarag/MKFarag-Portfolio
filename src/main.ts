@@ -45,6 +45,7 @@ let debugOverlay: DebugOverlayHandle | null = null;
 let isLegacyModeActive = false;
 let portraitLoaded = false;
 let hasStartedLegacyIntro = false;
+let lastActiveNavHref: string | null = null;
 
 // Shared portrait state coordinated by main.ts in legacy mode (modules never import each other).
 const introState = { value: 0 };
@@ -181,6 +182,9 @@ function startSmoothScroll(): void {
   lenis.on('scroll', () => {
     ScrollTrigger.update();
     syncFaceOffset();
+    if (isLegacyModeActive) {
+      syncLegacyNavActive();
+    }
   });
 
   // Drive Lenis from the single shared gsap.ticker rAF loop (seconds -> ms).
@@ -353,6 +357,68 @@ function scrollToAnchor(destination: HTMLElement): void {
   scrollToY(targetY);
 }
 
+function clearLegacyNavActive(): void {
+  lastActiveNavHref = null;
+  const header = document.getElementById('site-header');
+  if (!header) return;
+  for (const link of header.querySelectorAll<HTMLAnchorElement>('.site-nav__link[aria-current="page"]')) {
+    link.removeAttribute('aria-current');
+  }
+}
+
+function syncLegacyNavActive(): void {
+  if (!isLegacyModeActive || sceneManager !== null) return;
+
+  const header = document.getElementById('site-header');
+  if (!header) return;
+
+  const navLinks = header.querySelectorAll<HTMLAnchorElement>('.site-nav__link[href^="#"]');
+  let activeHref: string | null = null;
+
+  const outroEl = document.getElementById('outro');
+  const atDocumentBottom =
+    window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4;
+
+  if (atDocumentBottom && outroEl && outroEl.offsetHeight > 0) {
+    activeHref = '#outro';
+  } else {
+    const headerHeight = header.offsetHeight || 72;
+    const probeY = Math.max(headerHeight + 24, window.innerHeight * 0.38);
+    const candidates: Array<{ readonly href: string | null; readonly el: HTMLElement }> = [];
+
+    const heroEl = document.getElementById('hero');
+    if (heroEl && heroEl.offsetHeight > 0) {
+      candidates.push({ href: null, el: heroEl });
+    }
+
+    for (const link of navLinks) {
+      const href = link.getAttribute('href');
+      if (!href || href === '#') continue;
+      const targetEl = document.querySelector<HTMLElement>(href);
+      if (targetEl && targetEl.offsetHeight > 0) {
+        candidates.push({ href, el: targetEl });
+      }
+    }
+
+    for (const item of candidates) {
+      if (item.el.getBoundingClientRect().top <= probeY) {
+        activeHref = item.href;
+      }
+    }
+  }
+
+  if (activeHref === lastActiveNavHref) return;
+  lastActiveNavHref = activeHref;
+
+  for (const link of navLinks) {
+    if (activeHref !== null && link.getAttribute('href') === activeHref) {
+      link.setAttribute('aria-current', 'page');
+    } else {
+      link.removeAttribute('aria-current');
+    }
+  }
+}
+
 function bindAnchorNavigation(): void {
   if (removeAnchorListener !== null) return;
 
@@ -371,6 +437,9 @@ function bindAnchorNavigation(): void {
 
     event.preventDefault();
     scrollToAnchor(destination);
+    if (event.detail > 0) {
+      anchor.blur();
+    }
   };
 
   document.addEventListener('click', handleClick);
@@ -392,6 +461,7 @@ function mountLegacyMode(isRuntimeSwitch = false): () => void {
 
   const handleFaceOffsetScroll = (): void => {
     syncFaceOffset();
+    syncLegacyNavActive();
   };
   window.addEventListener('scroll', handleFaceOffsetScroll, { passive: true });
   removeFaceOffsetScrollListener = () => {
@@ -401,6 +471,8 @@ function mountLegacyMode(isRuntimeSwitch = false): () => void {
   setupScrollTriggers();
   ScrollTrigger.sort();
   ScrollTrigger.refresh();
+  clearLegacyNavActive();
+  syncLegacyNavActive();
 
   if (isRuntimeSwitch) {
     introState.value = 1;
@@ -417,6 +489,7 @@ function mountLegacyMode(isRuntimeSwitch = false): () => void {
 
   return () => {
     isLegacyModeActive = false;
+    clearLegacyNavActive();
     introTween?.kill();
     introTween = null;
     killLegacyScrollTriggers();
@@ -626,6 +699,7 @@ function init(): void {
       if (!isDestroyed && sceneManager === null) {
         syncFaceProgress();
         ScrollTrigger.refresh();
+        syncLegacyNavActive();
       }
     });
   });
@@ -683,6 +757,7 @@ function destroy(): void {
   ScrollTrigger.killAll();
 
   isLegacyModeActive = false;
+  lastActiveNavHref = null;
   portraitLoaded = false;
   hasStartedLegacyIntro = false;
 

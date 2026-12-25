@@ -45,9 +45,11 @@
   object-fit: contain;
 }
 
-.site-brand:hover .site-brand__mark {
-  filter: drop-shadow(0 0 10px rgba(45, 240, 255, 0.34))
-    drop-shadow(0 0 14px rgba(180, 76, 255, 0.28));
+@media (hover: hover) and (pointer: fine) {
+  .site-brand:hover .site-brand__mark {
+    filter: drop-shadow(0 0 10px rgba(45, 240, 255, 0.34))
+      drop-shadow(0 0 14px rgba(180, 76, 255, 0.28));
+  }
 }
 
 .site-brand__meta {
@@ -62,6 +64,7 @@
 }
 
 .site-nav__link {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -75,14 +78,44 @@
   color: var(--color-text-muted);
 }
 
-.site-nav__link:hover {
+.site-nav__link::after {
+  content: '';
+  position: absolute;
+  left: 0.25rem;
+  right: 0.25rem;
+  bottom: 0.45rem;
+  height: 2px;
+  background: var(--color-logo-cyan);
+  box-shadow: 0 0 8px rgba(0, 213, 254, 0.45);
+  transform: scaleX(0);
+  transform-origin: center;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.site-nav__link[aria-current='page'] {
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.26))
+    drop-shadow(0 0 12px rgba(180, 76, 255, 0.3));
+}
+
+.site-nav__link[aria-current='page']::after {
+  transform: scaleX(1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .site-nav__link:hover {
+    background-image: var(--color-accent-text-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
+      drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+  }
 }
 
 /* Shared section frame */
@@ -525,15 +558,22 @@
 }
 
 .deck-card--active .deck-card__face {
-  border-color: var(--color-accent);
+  border-color: color-mix(in srgb, var(--color-logo-cyan) 62%, transparent);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--color-accent) 24%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 10%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 22%, transparent),
+    0 0 18px rgba(0, 213, 254, 0.16),
     0 28px 72px color-mix(in srgb, var(--bg) 90%, transparent);
 }
 
-.deck-card--active .deck-card__face::before,
+.deck-card--active .deck-card__face::before {
+  border-top-color: var(--color-logo-cyan);
+  border-left-color: var(--color-logo-cyan);
+}
+
 .deck-card--active .deck-card__face::after {
-  border-color: var(--color-accent);
+  border-right-color: color-mix(in srgb, var(--color-logo-cyan) 58%, var(--ink) 28%);
+  border-bottom-color: color-mix(in srgb, var(--color-logo-cyan) 58%, var(--ink) 28%);
 }
 
 /* Prev / Next / Close controls reserve space before open so title/text never reflow on settle */
@@ -569,17 +609,20 @@
   transition: border-color 150ms ease, color 150ms ease;
 }
 
-.deck-card__ctrl-btn:hover:not(:disabled) {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
-  background-color: transparent;
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+@media (hover: hover) and (pointer: fine) {
+  .deck-card__ctrl-btn:hover:not(:disabled) {
+    border-color: var(--color-logo-cyan);
+    border-image: none;
+    background-color: transparent;
+    background-image: var(--color-accent-text-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    box-shadow: 0 0 12px rgba(0, 213, 254, 0.22);
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
+      drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+  }
 }
 
 .deck-card__ctrl-btn:disabled {
@@ -632,16 +675,18 @@
   transition: opacity 160ms ease;
 }
 
-.deck-card__tab:hover {
-  background-color: var(--border);
-}
+@media (hover: hover) and (pointer: fine) {
+  .deck-card__tab:hover {
+    background-color: var(--border);
+  }
 
-.deck-card__tab:hover::after {
-  opacity: 1;
-}
+  .deck-card__tab:hover::after {
+    opacity: 1;
+  }
 
-.deck-card__tab:hover .deck-card__tab-name {
-  filter: brightness(1.15);
+  .deck-card__tab:hover .deck-card__tab-name {
+    filter: brightness(1.15);
+  }
 }
 
 .deck-card__tab-name {
@@ -799,16 +844,18 @@
   font-weight: 700;
 }
 
-.deck-btn:hover {
-  border-color: var(--color-border-bright);
+@media (hover: hover) and (pointer: fine) {
+  .deck-btn:hover {
+    border-color: var(--color-border-bright);
+  }
 }
 
 .deck-btn--active {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
   box-shadow:
-    0 0 12px rgba(56, 232, 255, 0.16),
-    0 0 18px rgba(180, 76, 255, 0.24);
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 22%, transparent),
+    0 0 12px rgba(0, 213, 254, 0.22);
 }
 
 .deck-btn--active .deck-btn__index {
@@ -838,14 +885,16 @@
   transition: color 160ms ease;
 }
 
-.projects__more-link:hover {
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+@media (hover: hover) and (pointer: fine) {
+  .projects__more-link:hover {
+    background-image: var(--color-accent-text-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
+      drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+  }
 }
 
 /* Desktop (>= 768px) Three.js Horizontal Flowing Row Stage (two stacked transparent canvases) */
@@ -1103,17 +1152,19 @@
   color: var(--color-text);
 }
 
-.shelf-card-btn--repo:hover {
-  border-color: var(--color-logo-cyan);
-  border-image: none;
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  box-shadow: 0 0 12px rgba(0, 213, 254, 0.2);
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.22))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+@media (hover: hover) and (pointer: fine) {
+  .shelf-card-btn--repo:hover {
+    border-color: var(--color-logo-cyan);
+    border-image: none;
+    background-image: var(--color-accent-text-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    box-shadow: 0 0 12px rgba(0, 213, 254, 0.2);
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.22))
+      drop-shadow(0 0 12px rgba(180, 76, 255, 0.28));
+  }
 }
 
 /* Mobile (< 768px) horizontally scrollable sticky-friendly category chip bar */
@@ -1167,14 +1218,12 @@
     box-shadow 150ms ease;
 }
 
-.mobile-cat-chip:hover {
-  border-color: var(--color-border-bright);
-  color: var(--color-text);
-}
-
 .mobile-cat-chip--active {
-  border-color: transparent;
-  border-image: var(--color-accent-gradient) 1;
+  border-color: var(--color-logo-cyan);
+  border-image: none;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--color-logo-cyan) 22%, transparent),
+    0 0 12px rgba(0, 213, 254, 0.2);
   background-image: var(--color-accent-text-gradient);
   -webkit-background-clip: text;
   background-clip: text;
@@ -1184,9 +1233,16 @@
     drop-shadow(0 0 12px rgba(180, 76, 255, 0.3));
 }
 
-.mobile-cat-chip--active:hover {
-  filter: drop-shadow(0 0 10px rgba(56, 232, 255, 0.3))
-    drop-shadow(0 0 16px rgba(180, 76, 255, 0.38));
+@media (hover: hover) and (pointer: fine) {
+  .mobile-cat-chip:hover {
+    border-color: var(--color-border-bright);
+    color: var(--color-text);
+  }
+
+  .mobile-cat-chip--active:hover {
+    filter: drop-shadow(0 0 10px rgba(56, 232, 255, 0.3))
+      drop-shadow(0 0 16px rgba(180, 76, 255, 0.38));
+  }
 }
 
 /* Reduced-motion static grid mode: flat cards grouped by category (no drift, blur, zoom, or flip) */
@@ -1661,11 +1717,13 @@
     box-shadow 200ms ease;
 }
 
-.testimonial-card:hover {
-  border-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 16%);
-  box-shadow:
-    inset 0 1px 0 color-mix(in srgb, var(--ink) 10%, transparent),
-    0 16px 40px color-mix(in srgb, var(--bg) 62%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .testimonial-card:hover {
+    border-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 16%);
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--ink) 10%, transparent),
+      0 16px 40px color-mix(in srgb, var(--bg) 62%, transparent);
+  }
 }
 
 .testimonial-card--lifted {
@@ -1712,17 +1770,27 @@
 }
 
 .testimonial-card--center::before,
-.testimonial-card:hover::before,
 .testimonial-card:focus-visible::before {
   border-top-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
   border-left-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
 }
 
 .testimonial-card--center::after,
-.testimonial-card:hover::after,
 .testimonial-card:focus-visible::after {
   border-right-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
   border-bottom-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .testimonial-card:hover::before {
+    border-top-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
+    border-left-color: color-mix(in srgb, var(--color-logo-cyan) 82%, transparent);
+  }
+
+  .testimonial-card:hover::after {
+    border-right-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
+    border-bottom-color: color-mix(in srgb, var(--color-logo-cyan) 48%, var(--ink) 28%);
+  }
 }
 
 .testimonial-card__body {
@@ -1794,9 +1862,14 @@
   transition: opacity 200ms ease;
 }
 
-.testimonial-card--center .testimonial-card__footer::before,
-.testimonial-card:hover .testimonial-card__footer::before {
+.testimonial-card--center .testimonial-card__footer::before {
   opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .testimonial-card:hover .testimonial-card__footer::before {
+    opacity: 1;
+  }
 }
 
 .testimonial-card__author {
@@ -1847,8 +1920,10 @@
   -webkit-text-fill-color: #d05cff;
 }
 
-.testimonial-card:hover .testimonial-card__read-more {
-  transform: translateX(2px);
+@media (hover: hover) and (pointer: fine) {
+  .testimonial-card:hover .testimonial-card__read-more {
+    transform: translateX(2px);
+  }
 }
 
 /* Testimonial Spotlight Dialog (sleek modern coverflow emergence, zero panel scrollbars) */
@@ -2282,11 +2357,13 @@
   transition: filter 160ms ease, box-shadow 180ms ease, transform 150ms ease;
 }
 
-.btn--primary:hover {
-  filter: brightness(1.1);
-  box-shadow:
-    0 0 24px rgba(180, 76, 255, 0.48),
-    0 0 42px rgba(45, 240, 255, 0.16);
+@media (hover: hover) and (pointer: fine) {
+  .btn--primary:hover {
+    filter: brightness(1.1);
+    box-shadow:
+      0 0 24px rgba(180, 76, 255, 0.48),
+      0 0 42px rgba(45, 240, 255, 0.16);
+  }
 }
 
 .btn--outlined {
@@ -2295,17 +2372,19 @@
   color: var(--color-text);
 }
 
-.btn--outlined:hover {
-  border-color: var(--color-logo-cyan);
-  border-image: none;
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  box-shadow: 0 0 12px rgba(0, 213, 254, 0.24);
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
-    drop-shadow(0 0 14px rgba(180, 76, 255, 0.32));
+@media (hover: hover) and (pointer: fine) {
+  .btn--outlined:hover {
+    border-color: var(--color-logo-cyan);
+    border-image: none;
+    background-image: var(--color-accent-text-gradient);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    box-shadow: 0 0 12px rgba(0, 213, 254, 0.24);
+    -webkit-text-fill-color: transparent;
+    filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.24))
+      drop-shadow(0 0 14px rgba(180, 76, 255, 0.32));
+  }
 }
 
 .outro__portrait-slot {
@@ -2807,6 +2886,12 @@
     white-space: nowrap;
   }
 
+  .site-nav__link::after {
+    left: 0.2rem;
+    right: 0.2rem;
+    bottom: 0.5rem;
+  }
+
   .hero__grid,
   .outro__grid,
   .projects--static .deck-static-grid {
@@ -3123,39 +3208,6 @@ html.scenes .section.scene--entering {
   visibility: visible;
   pointer-events: none;
   z-index: 3;
-}
-
-html.scenes .site-nav__link {
-  position: relative;
-  transition: color 180ms ease;
-}
-
-html.scenes .site-nav__link::after {
-  content: '';
-  position: absolute;
-  left: 0.25rem;
-  right: 0.25rem;
-  bottom: 0.45rem;
-  height: 2px;
-  background: var(--color-logo-cyan);
-  box-shadow: 0 0 8px rgba(0, 213, 254, 0.45);
-  transform: scaleX(0);
-  transform-origin: center;
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-html.scenes .site-nav__link[aria-current='page'] {
-  background-image: var(--color-accent-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 8px rgba(56, 232, 255, 0.26))
-    drop-shadow(0 0 12px rgba(180, 76, 255, 0.3));
-}
-
-html.scenes .site-nav__link[aria-current='page']::after {
-  transform: scaleX(1);
 }
 
 html.scenes .site-nav__link--skipped {

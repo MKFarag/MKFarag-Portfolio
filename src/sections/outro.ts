@@ -492,6 +492,9 @@ export function getSceneDefinition(): SceneDefinition | null {
       revealHandle?.destroy();
       revealHandle = null;
       clearInlineMotion(contentEl);
+      if (!prefersReducedMotion()) {
+        hideCtaImmediately();
+      }
     },
 
     unmount(): void {
@@ -503,9 +506,11 @@ export function getSceneDefinition(): SceneDefinition | null {
       ctaTween?.kill();
       ctaTween = null;
       clearInlineMotion(contentEl);
-      if (ctaWrapEl) {
-        clearInlineMotion(ctaWrapEl);
-        ctaWrapEl.style.pointerEvents = '';
+      if (prefersReducedMotion()) {
+        showCta(true);
+      } else {
+        speech?.resetUnspoken();
+        hideCtaImmediately();
       }
       if (sectionEl && contentEl) {
         revealHandle?.destroy();
